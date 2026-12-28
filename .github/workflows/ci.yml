@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build userscript
+        run: npm run build
+      - name: Verify dist is up to date
+        run: git diff --exit-code dist/secret-hitler-online-companion.user.js
+      - name: Syntax check userscript
+        run: node --check dist/secret-hitler-online-companion.user.js
+      - name: Run unit & WebSocket simulation tests
+        run: npm test
