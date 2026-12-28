@@ -19,10 +19,10 @@ const stripNodeGlue = (src) =>
 const rawBase = "https://raw.githubusercontent.com/Git-on-my-level/secret-hitler-online-companion/main/dist/secret-hitler-online-companion.user.js";
 
 const header = `// ==UserScript==
-// @name         Secret Hitler Online Companion (Odds + AI)
+// @name         Secret Hitler Online Companion
 // @namespace    https://github.com/Git-on-my-level/secret-hitler-online-companion
 // @version      ${pkg.version}
-// @description  Auto-tracks secret-hitler.online WebSocket state, Ja/Nein votes & powers; runs exact Bayesian lie/role odds + built-in AI chat overlay for iOS Safari & desktop browsers.
+// @description  Auto-tracks secret-hitler.online WebSocket state, Ja/Nein votes & powers; runs exact local Bayesian lie/role odds with 1-tap Copy Prompt for iOS Safari & desktop browsers.
 // @author       David Zhang
 // @license      MIT
 // @homepageURL  https://github.com/Git-on-my-level/secret-hitler-online-companion

@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Secret Hitler Online Companion (Odds + AI)
+// @name         Secret Hitler Online Companion
 // @namespace    https://github.com/Git-on-my-level/secret-hitler-online-companion
-// @version      1.0.0
-// @description  Auto-tracks secret-hitler.online WebSocket state, Ja/Nein votes & powers; runs exact Bayesian lie/role odds + built-in AI chat overlay for iOS Safari & desktop browsers.
+// @version      1.1.0
+// @description  Auto-tracks secret-hitler.online WebSocket state, Ja/Nein votes & powers; runs exact local Bayesian lie/role odds with 1-tap Copy Prompt for iOS Safari & desktop browsers.
 // @author       David Zhang
 // @license      MIT
 // @homepageURL  https://github.com/Git-on-my-level/secret-hitler-online-companion
@@ -1026,17 +1026,20 @@ const SHRules = (() => {
   const REPO_URL = "https://github.com/Git-on-my-level/secret-hitler-online-companion";
 
   const defaultConfig = {
-    provider: "gemini", // "gemini" | "openai"
-    apiKey: "",
-    model: "",
     useMyRole: true,
-    includeVotes: true,
-    notes: "",
   };
 
   function loadConfig() {
     try {
-      return Object.assign({}, defaultConfig, JSON.parse(localStorage.getItem(CFG_KEY) || "{}"));
+      const raw = JSON.parse(localStorage.getItem(CFG_KEY) || "{}");
+      const clean = {
+        useMyRole: typeof raw.useMyRole === "boolean" ? raw.useMyRole : defaultConfig.useMyRole,
+      };
+      // Scrub any legacy v1.0 keys (e.g. apiKey/provider/model/notes) from localStorage.
+      if (raw && Object.keys(raw).some((k) => k !== "useMyRole")) {
+        saveConfig(clean);
+      }
+      return clean;
     } catch (_) {
       return Object.assign({}, defaultConfig);
     }
@@ -1059,7 +1062,6 @@ const SHRules = (() => {
       roundMods: {},
       events: [],
       voteLog: [],
-      chat: [],
       wsPackets: 0,
       wsConnected: false,
       lastRaw: null,
@@ -1085,7 +1087,6 @@ const SHRules = (() => {
         roundMods: store.roundMods,
         events: store.events,
         voteLog: store.voteLog,
-        chat: store.chat.slice(-30),
         gameStartedAt: store.gameStartedAt,
       };
       localStorage.setItem(STORAGE_PREFIX + store.lobby, JSON.stringify(toSave));
@@ -1596,7 +1597,7 @@ const SHRules = (() => {
         forcedFascist,
         forcedHitler,
         notHitler,
-        includeVotes: config.includeVotes !== false,
+        includeVotes: true,
       }
     );
 
@@ -1610,6 +1611,7 @@ const SHRules = (() => {
         dead: !!p.dead || derived.deadSet.has(idx),
         isMe: p.name === store.myName,
         notHitler: derived.notHitler.has(idx),
+        termLimited: derived.termLimited.has(idx),
         pFascist: derived.roleOdds ? derived.roleOdds[idx] : baseFac,
         pHitler: derived.roleHitler ? derived.roleHitler[idx] : baseHit,
       }))
@@ -1619,7 +1621,7 @@ const SHRules = (() => {
   }
 
   // ==========================================================================
-  // 4. SNAPSHOT BUILDER (for AI Chat & 1-Tap Copy to Clipboard)
+  // 4. COPY-READY PROMPT BUILDER (1-tap paste into ChatGPT / Claude / Gemini)
   // ==========================================================================
   function buildTextSnapshot(analysis) {
     const lines = [];
@@ -1627,6 +1629,10 @@ const SHRules = (() => {
     const d = analysis ? analysis.derived : null;
     const raw = store.lastRaw;
 
+    lines.push(
+      "Analyze this live Secret Hitler game (deterministic Bayesian odds + Ja/Nein votes). Who are the top suspects, who is the safest nomination, and what is the best next move?"
+    );
+    lines.push("");
     lines.push(`# Secret Hitler Live Game Snapshot (Lobby ${store.lobby || "?"})`);
     lines.push(
       `Players (${n}): ${store.players.map((p) => p.name + (p.dead ? " [DEAD]" : "")).join(", ")}`
@@ -1653,6 +1659,7 @@ const SHRules = (() => {
         if (p.isMe) tags.push("ME");
         if (p.dead) tags.push("DEAD");
         if (p.notHitler) tags.push("NOT-HITLER");
+        if (p.termLimited) tags.push("TERM-LIMITED");
         lines.push(
           `${i + 1}. ${p.name}: P(Fascist)=${fmtPct(p.pFascist)}, P(Hitler)=${fmtPct(p.pHitler)}${tags.length ? " [" + tags.join(", ") + "]" : ""}`
         );
@@ -1712,83 +1719,14 @@ const SHRules = (() => {
       });
     }
 
-    if (config.notes && config.notes.trim()) {
-      lines.push("");
-      lines.push("## Table Talk / Verbal Notes");
-      lines.push(config.notes.trim());
-    }
-
     return lines.join("\n");
   }
 
   // ==========================================================================
-  // 5. BUILT-IN AI CHAT CLIENT (Gemini / OpenAI direct browser CORS)
-  // ==========================================================================
-  async function askAgent(userQuestion) {
-    if (!config.apiKey.trim()) {
-      throw new Error(
-        "Add a Gemini or OpenAI API key in the Settings tab — or tap 'Copy Snapshot' to paste into your favorite AI chat!"
-      );
-    }
-    const analysis = computeAnalysis();
-    const snapshot = buildTextSnapshot(analysis);
-    const systemPrompt =
-      "You are a sharp, concise Secret Hitler strategist advising a live player on their phone. " +
-      "Use BOTH the deterministic Bayesian odds below AND the Ja/Nein vote history + verbal notes. " +
-      "Keep answers punchy, mobile-readable, and actionable.\n\n" +
-      snapshot;
-
-    const history = store.chat.slice(-8);
-
-    if (config.provider === "openai") {
-      const model = config.model.trim() || "gpt-4o-mini";
-      const messages = [
-        { role: "system", content: systemPrompt },
-        ...history.map((m) => ({ role: m.role, content: m.text })),
-        { role: "user", content: userQuestion },
-      ];
-      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: "Bearer " + config.apiKey.trim(),
-        },
-        body: JSON.stringify({ model, messages, temperature: 0.3 }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.error?.message || "OpenAI HTTP " + resp.status);
-      return data.choices?.[0]?.message?.content?.trim() || "(empty reply)";
-    } else {
-      const model = config.model.trim() || "gemini-2.5-flash";
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(config.apiKey.trim())}`;
-      const contents = [
-        ...history.map((m) => ({
-          role: m.role === "assistant" ? "model" : "user",
-          parts: [{ text: m.text }],
-        })),
-        { role: "user", parts: [{ text: userQuestion }] },
-      ];
-      const resp = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents,
-          generationConfig: { temperature: 0.3 },
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data?.error?.message || "Gemini HTTP " + resp.status);
-      return data.candidates?.[0]?.content?.parts?.map((p) => p.text).join("")?.trim() || "(empty reply)";
-    }
-  }
-
-  // ==========================================================================
-  // 6. MOBILE-FIRST SHADOW DOM UI OVERLAY (iOS Safari + Desktop friendly)
+  // 5. MINIMAL 2-TAB SHADOW DOM OVERLAY (Odds + Log)
   // ==========================================================================
   let uiOpen = false;
-  let activeTab = "odds";
-  let chatBusy = false;
+  let activeTab = "odds"; // "odds" | "log"
   let toastMsg = "";
   let toastTimer = null;
   let shadowRoot = null;
@@ -1853,7 +1791,7 @@ const SHRules = (() => {
         display: flex; align-items: flex-end; justify-content: center;
       }
       .sheet {
-        width: 100%; max-width: 520px; height: 82vh; max-height: 82dvh;
+        width: 100%; max-width: 520px; max-height: 82dvh;
         background: #171514; border-top: 2px solid #e05b2b;
         border-radius: 16px 16px 0 0; display: flex; flex-direction: column;
         overflow: hidden; box-shadow: 0 -8px 32px rgba(0,0,0,0.65);
@@ -1862,7 +1800,7 @@ const SHRules = (() => {
         display: flex; align-items: center; justify-content: space-between;
         padding: 10px 14px; background: #201c1a; border-bottom: 1px solid #332d2a;
       }
-      .hdr-title { font-weight: 800; font-size: 14px; letter-spacing: 0.3px; }
+      .hdr-title { font-weight: 800; font-size: 14px; letter-spacing: 0.2px; }
       .hdr-sub { font-size: 11px; color: #b7aca0; }
       .close-btn {
         background: #332d2a; color: #fff; border: none; border-radius: 8px;
@@ -1874,14 +1812,23 @@ const SHRules = (() => {
         color: #9f9488; background: none; border: none; border-bottom: 2px solid transparent; cursor: pointer;
       }
       .tab.active { color: #ff7a45; border-bottom-color: #e05b2b; }
-      .body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px; }
+      .body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 12px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
       .card {
         background: #221e1c; border: 1px solid #342e2b; border-radius: 10px;
         padding: 10px 12px; margin-bottom: 10px;
       }
       .card.alert { border-color: #eab308; background: #2a2417; }
       .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-      .stat-bar { display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-bottom: 10px; }
+      .decision-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+      .decision-box {
+        background: #221e1c; border: 1px solid #342e2b; border-radius: 10px;
+        padding: 9px 11px;
+      }
+      .decision-box.low { border-color: #1e4b66; background: #152530; }
+      .decision-box.high { border-color: #6b251c; background: #291816; }
+      .decision-lbl { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #a79c90; }
+      .decision-val { font-size: 14px; font-weight: 800; margin-top: 2px; }
+      .stat-bar { display: flex; gap: 6px; flex-wrap: wrap; font-size: 12px; margin-bottom: 10px; }
       .pill {
         display: inline-flex; align-items: center; gap: 4px;
         padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
@@ -1897,33 +1844,24 @@ const SHRules = (() => {
         border-radius: 8px; padding: 7px 11px; font-size: 12px; font-weight: 700; cursor: pointer;
       }
       .btn.primary { background: #e05b2b; border-color: #e05b2b; color: #fff; }
+      .btn.full { width: 100%; padding: 10px 12px; font-size: 13px; text-align: center; }
       .btn.lib { background: #1c5373; border-color: #2b759f; }
       .btn.fac { background: #7f261d; border-color: #a93226; }
       .btn.active { outline: 2px solid #facc15; }
       .btn.sm { padding: 4px 8px; font-size: 11px; }
       .player-row { margin-bottom: 9px; }
+      .player-row:last-child { margin-bottom: 0; }
       .p-top { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
       .p-name { font-weight: 700; }
       .p-name.dead { text-decoration: line-through; color: #8c8279; }
       .bar-bg { height: 7px; background: #2f2a27; border-radius: 4px; overflow: hidden; }
       .bar-fill { height: 100%; border-radius: 4px; transition: width 0.2s; }
       .muted { color: #a79c90; font-size: 11px; }
-      input, select, textarea {
-        width: 100%; background: #141211; color: #f7f1e3;
-        border: 1px solid #3f3834; border-radius: 8px; padding: 8px 10px;
-        font-size: 14px; font-family: inherit;
-      }
-      .chat-msg { padding: 8px 10px; border-radius: 10px; margin-bottom: 8px; font-size: 13px; line-height: 1.4; white-space: pre-wrap; }
-      .chat-msg.user { background: #2d2520; margin-left: 24px; border: 1px solid #483b34; }
-      .chat-msg.assistant { background: #1f2428; margin-right: 12px; border: 1px solid #303a42; }
-      .chat-input-bar { display: flex; gap: 6px; padding: 8px 10px; background: #201c1a; border-top: 1px solid #332d2a; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
       .toast {
         position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
         background: #e05b2b; color: #fff; padding: 8px 14px; border-radius: 999px;
         font-size: 12px; font-weight: 700; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
       }
-      label.chk { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; margin-bottom: 6px; }
-      label.chk input { width: auto; }
     </style><div id="app"></div>`;
     renderUI();
   }
@@ -1972,8 +1910,8 @@ const SHRules = (() => {
           const tgt = store.players[ev.power.targetIdx]?.name || "?";
           bodyHtml += `
             <div class="card alert">
-              <div style="font-weight:700;font-size:13px;">🔍 Investigation claim: ${escapeHtml(pres)} checked ${escapeHtml(tgt)}</div>
-              <div class="muted">What party did ${escapeHtml(pres)} publicly report?</div>
+              <div style="font-weight:700;font-size:13px;">🔍 ${escapeHtml(pres)} investigated ${escapeHtml(tgt)}</div>
+              <div class="muted">Reported party:</div>
               <div class="btn-row">
                 <button class="btn lib" data-set-inv="${pending.idx}:L">Liberal</button>
                 <button class="btn fac" data-set-inv="${pending.idx}:F">Fascist</button>
@@ -1982,8 +1920,8 @@ const SHRules = (() => {
         } else if (pending.needPower === "peek") {
           bodyHtml += `
             <div class="card alert">
-              <div style="font-weight:700;font-size:13px;">👁️ Policy Peek claim: ${escapeHtml(pres)}</div>
-              <div class="muted">What top 3 cards did ${escapeHtml(pres)} claim to see?</div>
+              <div style="font-weight:700;font-size:13px;">👁️ ${escapeHtml(pres)} peeked top 3</div>
+              <div class="muted">Claimed cards:</div>
               <div class="btn-row">
                 <button class="btn" data-set-peek="${pending.idx}:0">3F</button>
                 <button class="btn" data-set-peek="${pending.idx}:1">2F1L</button>
@@ -1995,10 +1933,9 @@ const SHRules = (() => {
           bodyHtml += `
             <div class="card alert">
               <div class="row">
-                <div style="font-weight:700;font-size:13px;">🗣️ Verbal claim: ${escapeHtml(pres)} (P) + ${escapeHtml(chan)} (C)</div>
+                <div style="font-weight:700;font-size:13px;">🗣️ ${escapeHtml(pres)} (P) → ${escapeHtml(chan)} (C) · ${ev.vetoed ? "VETO" : ev.enacted === "L" ? "LIB" : "FASC"}</div>
                 ${ev.claimEntered ? `<button class="btn sm primary" data-dismiss-claim="${pending.idx}">Done ✓</button>` : ""}
               </div>
-              <div class="muted">Enacted: <b>${ev.vetoed ? "VETO" : ev.enacted === "L" ? "LIBERAL" : "FASCIST"}</b>. Tap claimed hand (and ⚔ Conflict if Chancellor disagreed):</div>
               <div class="btn-row">
                 ${[0, 1, 2, 3]
                   .map(
@@ -2017,25 +1954,44 @@ const SHRules = (() => {
           <div class="card">
             <div style="font-weight:700;margin-bottom:4px;">Waiting for game state…</div>
             <div class="muted">
-              ${store.wsConnected ? `Connected to lobby <b>${escapeHtml(store.lobby || "?")}</b> (${store.wsPackets} packets).` : "Join or refresh a game on secret-hitler.online and this will auto-track votes, policies, powers & deck odds."}
+              ${store.wsConnected ? `Connected to lobby <b>${escapeHtml(store.lobby || "?")}</b> (${store.wsPackets} packets).` : "Join or start a game on secret-hitler.online — votes, policies, powers & deck odds track automatically."}
             </div>
           </div>`;
       } else {
         const d = analysis.derived;
         const curRound = d.rounds[d.round];
         const minLies = curRound?.honesty?.minLies ?? 0;
+        const othersAlive = analysis.leaderboard.filter((p) => !p.isMe && !p.dead);
+        const eligibleAlive = othersAlive.filter((p) => !p.termLimited);
+        const bestPick = eligibleAlive.length ? eligibleAlive[eligibleAlive.length - 1] : othersAlive[othersAlive.length - 1];
+        const worstPick = othersAlive[0];
+
         bodyHtml += `
           <div class="stat-bar">
             <span class="pill lib">Lib ${d.lib}/5</span>
             <span class="pill fac">Fac ${d.fac}/6</span>
             <span class="pill">Deck ${d.draw} (~${d.drawLibs}L/${d.drawFasc}F)</span>
             <span class="pill">Tracker ${d.tracker}/3</span>
-            ${minLies > 0 ? `<span class="pill warn">≥${minLies} Lie${minLies > 1 ? "s" : ""} this round!</span>` : ""}
+            ${minLies > 0 ? `<span class="pill warn">≥${minLies} Lie${minLies > 1 ? "s" : ""}</span>` : ""}
           </div>
+          ${
+            store.events.length > 0 && bestPick && worstPick
+              ? `<div class="decision-grid">
+                  <div class="decision-box low">
+                    <div class="decision-lbl">Lowest Odds</div>
+                    <div class="decision-val" style="color:#7dd3fc;">${escapeHtml(bestPick.name)} · ${fmtPct(bestPick.pFascist)}</div>
+                  </div>
+                  <div class="decision-box high">
+                    <div class="decision-lbl">Most Suspect</div>
+                    <div class="decision-val" style="color:#fca5a5;">${escapeHtml(worstPick.name)} · ${fmtPct(worstPick.pFascist)}</div>
+                  </div>
+                </div>`
+              : ""
+          }
           <div class="card">
             <div class="row" style="margin-bottom:8px;">
-              <div style="font-weight:800;font-size:13px;">Suspicion Leaderboard</div>
-              <button class="btn sm" id="toggle-view">${config.useMyRole && store.myRole ? "View: My Role (" + store.myRole[0] + ")" : "View: Table Neutral"}</button>
+              <div style="font-weight:800;font-size:13px;">Suspicion Odds</div>
+              <button class="btn sm" id="toggle-view">${config.useMyRole && store.myRole ? "My Role (" + store.myRole[0] + ")" : "Table Neutral"}</button>
             </div>
             ${analysis.leaderboard
               .map((p) => {
@@ -2054,22 +2010,16 @@ const SHRules = (() => {
                   </div>`;
               })
               .join("")}
-            <div class="muted" style="margin-top:6px;">
-              Base odds: Fac ${fmtPct(analysis.baseFac)} · Hitler ${fmtPct(analysis.baseHit)}.
-              Scores card conservation, claims, conflicts, nominations, powers${config.includeVotes !== false ? " & votes" : ""}.
-            </div>
           </div>
-          <div class="btn-row">
-            <button class="btn primary" id="copy-snap-btn">📋 Copy Full Snapshot for Chat</button>
-          </div>
+          <button class="btn primary full" id="copy-snap-btn">📋 Copy Prompt for AI</button>
         `;
       }
     } else if (activeTab === "log") {
       if (!analysis || !store.events.length) {
-        bodyHtml += `<div class="card muted">No governments or failed elections recorded yet.</div>`;
+        bodyHtml += `<div class="card muted">No governments or votes recorded yet.</div>`;
       } else {
         const d = analysis.derived;
-        bodyHtml += `<div class="card"><div style="font-weight:800;font-size:13px;margin-bottom:8px;">Governments & Claims (tap to edit)</div>`;
+        bodyHtml += `<div class="card"><div style="font-weight:800;font-size:13px;margin-bottom:6px;">Governments & Claims</div>`;
         d.gi.forEach((g, idx) => {
           const ev = store.events[g.n];
           const gh = g.honesty;
@@ -2087,7 +2037,7 @@ const SHRules = (() => {
                 <span class="pill ${g.enacted === "L" ? "lib" : g.enacted === "F" ? "fac" : ""}">${g.vetoed ? "VETO" : g.enacted === "L" ? "LIB" : "FASC"}</span>
               </div>
               <div class="muted" style="margin-top:2px;">
-                Claim: <b>${handLabel(g.libs)}</b> · Draw odds: ${fmtPct(g.prob)} · pTrue: ${fmtPct(gh?.pTrue)} ${badges.join(" ")}
+                Claim: <b>${handLabel(g.libs)}</b> · Draw: ${fmtPct(g.prob)} · pTrue: ${fmtPct(gh?.pTrue)} ${badges.join(" ")}
               </div>
               <div class="btn-row" style="margin-top:5px;">
                 ${[0, 1, 2, 3]
@@ -2104,7 +2054,7 @@ const SHRules = (() => {
       }
 
       if (store.voteLog.length) {
-        bodyHtml += `<div class="card"><div style="font-weight:800;font-size:13px;margin-bottom:6px;">Election Votes (Ja / Nein)</div>`;
+        bodyHtml += `<div class="card"><div style="font-weight:800;font-size:13px;margin-bottom:6px;">Election Votes</div>`;
         store.voteLog.forEach((v) => {
           const ja = Object.entries(v.votes || {})
             .filter(([, val]) => val)
@@ -2121,59 +2071,12 @@ const SHRules = (() => {
         });
         bodyHtml += `</div>`;
       }
-    } else if (activeTab === "chat") {
-      bodyHtml += `
-        <div class="btn-row" style="margin-top:0;margin-bottom:10px;">
-          <button class="btn sm primary" id="copy-snap-btn">📋 Copy Snapshot</button>
-          <button class="btn sm" data-quick-ask="Who are the top 2 suspects right now and why?">Top suspects?</button>
-          <button class="btn sm" data-quick-ask="Analyze the Ja/Nein vote patterns so far.">Vote patterns?</button>
-          <button class="btn sm" data-quick-ask="What is the best play for me next turn?">Best play?</button>
-        </div>
-        <div id="chat-log">
-          ${
-            store.chat.length
-              ? store.chat
-                  .map((m) => `<div class="chat-msg ${m.role}">${escapeHtml(m.text)}</div>`)
-                  .join("")
-              : `<div class="card muted">Ask anything about the live board, odds, votes, or table talk. Add a Gemini or OpenAI API key in <b>Settings</b> — or tap <b>Copy Snapshot</b> above to paste into any AI chat!</div>`
-          }
-          ${chatBusy ? `<div class="chat-msg assistant">Thinking…</div>` : ""}
-        </div>`;
-    } else if (activeTab === "settings") {
+
       bodyHtml += `
         <div class="card">
-          <div style="font-weight:800;font-size:13px;margin-bottom:8px;">Model & AI Settings (stored locally)</div>
-          <div class="muted" style="margin-bottom:4px;">Provider</div>
-          <select id="cfg-provider">
-            <option value="gemini" ${config.provider === "gemini" ? "selected" : ""}>Google Gemini (gemini-2.5-flash)</option>
-            <option value="openai" ${config.provider === "openai" ? "selected" : ""}>OpenAI (gpt-4o-mini)</option>
-          </select>
-          <div class="muted" style="margin:8px 0 4px;">API Key</div>
-          <input id="cfg-key" type="password" placeholder="AIza... or sk-..." value="${escapeHtml(config.apiKey)}" />
-          <div class="muted" style="margin:8px 0 4px;">Model override (optional)</div>
-          <input id="cfg-model" type="text" placeholder="Leave blank for default" value="${escapeHtml(config.model)}" />
-          <div style="margin-top:10px;">
-            <label class="chk"><input type="checkbox" id="cfg-role" ${config.useMyRole ? "checked" : ""} /> Condition odds on my own secret role</label>
-            <label class="chk"><input type="checkbox" id="cfg-votes" ${config.includeVotes !== false ? "checked" : ""} /> Factor Ja/Nein votes into role odds</label>
-          </div>
-          <div class="btn-row">
-            <button class="btn primary" id="cfg-save">Save Settings</button>
-          </div>
-        </div>
-        <div class="card">
-          <div style="font-weight:800;font-size:13px;margin-bottom:6px;">Table Talk / Verbal Notes (sent to AI)</div>
-          <textarea id="cfg-notes" rows="4" placeholder="Paste transcript snippets or notes (e.g. 'Alex hesitated before claiming 3F, Sam defended Alex hard')...">${escapeHtml(config.notes)}</textarea>
-          <div class="btn-row">
-            <button class="btn" id="notes-save">Save Notes</button>
-          </div>
-        </div>
-        <div class="card">
-          <div style="font-weight:800;font-size:13px;margin-bottom:6px;">Debug / About</div>
-          <div class="muted">WS: ${store.wsConnected ? "Connected" : "Idle"} · Packets: ${store.wsPackets} · Lobby: ${escapeHtml(store.lobby || "—")} · Me: ${escapeHtml(store.myName || "—")} (${escapeHtml(store.myRole || "?")})</div>
-          <div class="muted" style="margin-top:6px;">Open source (MIT) — helpful at game night? <a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">⭐ Star on GitHub</a></div>
-          <div class="btn-row">
-            <button class="btn fac" id="reset-game">Reset Tracked Game</button>
-            <button class="btn" id="clear-chat">Clear Chat</button>
+          <div class="row">
+            <div class="muted">Lobby ${escapeHtml(store.lobby || "—")} · ${store.wsPackets} pkts · <a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">⭐ GitHub</a></div>
+            <button class="btn sm fac" id="reset-game">Reset</button>
           </div>
         </div>`;
     }
@@ -2190,19 +2093,9 @@ const SHRules = (() => {
           </div>
           <div class="tabs">
             <button class="tab ${activeTab === "odds" ? "active" : ""}" data-tab="odds">Odds${pending ? " ●" : ""}</button>
-            <button class="tab ${activeTab === "log" ? "active" : ""}" data-tab="log">Log & Votes</button>
-            <button class="tab ${activeTab === "chat" ? "active" : ""}" data-tab="chat">AI Chat</button>
-            <button class="tab ${activeTab === "settings" ? "active" : ""}" data-tab="settings">Settings</button>
+            <button class="tab ${activeTab === "log" ? "active" : ""}" data-tab="log">Log (${store.voteLog.length})</button>
           </div>
           <div class="body" id="sheet-body">${bodyHtml}</div>
-          ${
-            activeTab === "chat"
-              ? `<div class="chat-input-bar">
-                  <input id="chat-input" type="text" placeholder="Ask about odds, votes, or table talk..." ${chatBusy ? "disabled" : ""} />
-                  <button class="btn primary" id="chat-send" ${chatBusy ? "disabled" : ""}>Send</button>
-                </div>`
-              : ""
-          }
         </div>
       </div>
       ${toastMsg ? `<div class="toast">${escapeHtml(toastMsg)}</div>` : ""}
@@ -2295,7 +2188,7 @@ const SHRules = (() => {
         const txt = buildTextSnapshot(computeAnalysis());
         try {
           await navigator.clipboard.writeText(txt);
-          showToast("Copied snapshot to clipboard!");
+          showToast("Prompt copied!");
         } catch (_) {
           const ta = document.createElement("textarea");
           ta.value = txt;
@@ -2303,63 +2196,11 @@ const SHRules = (() => {
           ta.select();
           const copied = document.execCommand("copy");
           ta.remove();
-          showToast(copied ? "Copied snapshot!" : "Copy blocked — select manually");
+          showToast(copied ? "Prompt copied!" : "Copy blocked — select manually");
         }
       };
     }
 
-    async function sendChat(q) {
-      const text = (q || "").trim();
-      if (!text || chatBusy) return;
-      store.chat.push({ role: "user", text });
-      chatBusy = true;
-      renderUI();
-      try {
-        const reply = await askAgent(text);
-        store.chat.push({ role: "assistant", text: reply });
-      } catch (err) {
-        store.chat.push({ role: "assistant", text: "⚠️ " + (err.message || String(err)) });
-      } finally {
-        chatBusy = false;
-        saveStore();
-        renderUI();
-        const sb = shadowRoot && shadowRoot.getElementById("sheet-body");
-        if (sb) sb.scrollTop = sb.scrollHeight;
-      }
-    }
-
-    root.querySelectorAll("[data-quick-ask]").forEach((el) => {
-      el.onclick = () => sendChat(el.getAttribute("data-quick-ask"));
-    });
-    const chatSend = shadowRoot.getElementById("chat-send");
-    const chatInput = shadowRoot.getElementById("chat-input");
-    if (chatSend && chatInput) {
-      chatSend.onclick = () => sendChat(chatInput.value);
-      chatInput.onkeydown = (e) => {
-        if (e.key === "Enter") sendChat(chatInput.value);
-      };
-    }
-
-    const cfgSave = shadowRoot.getElementById("cfg-save");
-    if (cfgSave) {
-      cfgSave.onclick = () => {
-        config.provider = shadowRoot.getElementById("cfg-provider").value;
-        config.apiKey = shadowRoot.getElementById("cfg-key").value;
-        config.model = shadowRoot.getElementById("cfg-model").value;
-        config.useMyRole = shadowRoot.getElementById("cfg-role").checked;
-        config.includeVotes = shadowRoot.getElementById("cfg-votes").checked;
-        saveConfig(config);
-        showToast("Settings saved!");
-      };
-    }
-    const notesSave = shadowRoot.getElementById("notes-save");
-    if (notesSave) {
-      notesSave.onclick = () => {
-        config.notes = shadowRoot.getElementById("cfg-notes").value;
-        saveConfig(config);
-        showToast("Notes saved!");
-      };
-    }
     const resetBtn = shadowRoot.getElementById("reset-game");
     if (resetBtn) {
       resetBtn.onclick = () => {
@@ -2369,14 +2210,6 @@ const SHRules = (() => {
         prevRaw = null;
         lastLoggedSignature = "";
         showToast("Tracked game reset!");
-      };
-    }
-    const clearChat = shadowRoot.getElementById("clear-chat");
-    if (clearChat) {
-      clearChat.onclick = () => {
-        store.chat = [];
-        saveStore();
-        showToast("Chat cleared!");
       };
     }
   }

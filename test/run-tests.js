@@ -272,8 +272,10 @@ test("bundled userscript tracks secret-hitler.online packets cleanly", () => {
   approx(analysis.leaderboard.find((p) => p.name === "David").pFascist, 0);
   assert(analysis.leaderboard[0].name === "Alice" || analysis.leaderboard[0].name === "Bob");
   const snap = api.getSnapshot();
+  assert(snap.includes("Analyze this live Secret Hitler game"));
   assert(snap.includes("IMPOSSIBLE-STORY"));
   assert(snap.includes("Election Votes (Ja / Nein)"));
+  assert(!code.includes("fetch("), "Simplified userscript must make zero external fetch() calls");
 });
 
 test("kebab-case live server packets, anti-cheat card filtering, and Shadow DOM open/render", () => {
@@ -290,7 +292,14 @@ test("kebab-case live server packets, anti-cheat card filtering, and Shadow DOM 
       (listeners[type] = listeners[type] || []).push(fn);
     }
   }
-  const storage = {};
+  const storage = {
+    sh_online_companion_cfg_v1: JSON.stringify({
+      useMyRole: false,
+      apiKey: "sk-legacy-secret",
+      provider: "openai",
+      notes: "old",
+    }),
+  };
   const byId = {};
   const makeEl = (id) => ({
     id,
@@ -338,6 +347,11 @@ test("kebab-case live server packets, anti-cheat card filtering, and Shadow DOM 
 
   // Clicking the FAB must open the drawer without throwing
   assert.strictEqual(typeof byId["open-fab"].onclick, "function");
+  assert.strictEqual(
+    storage.sh_online_companion_cfg_v1,
+    JSON.stringify({ useMyRole: false }),
+    "Legacy apiKey/provider/notes must be scrubbed from localStorage on load"
+  );
   byId["open-fab"].onclick();
   assert.strictEqual(typeof byId["close-btn"].onclick, "function");
 

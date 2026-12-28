@@ -1,8 +1,8 @@
-# 🕵️ Secret Hitler Online Companion (Odds + AI)
+# 🕵️ Secret Hitler Online Companion
 
 > **If this repo helped at game night or saved you from electing Hitler, please consider giving it a ⭐ Star on GitHub!**
 
-A zero-dependency browser userscript for **[secret-hitler.online](https://secret-hitler.online/)** (works in **iOS Safari** and **desktop browsers**) that automatically hooks the game's WebSocket stream, tracks every vote/policy/power, runs an exact **Bayesian lie & role probability engine** locally in your browser, and includes an optional **AI strategy chat overlay**.
+A lightweight, zero-dependency browser userscript for **[secret-hitler.online](https://secret-hitler.online/)** (works in **iOS Safari** and **desktop browsers**). It automatically hooks the game's WebSocket stream, tracks every vote/policy/power, runs an exact **Bayesian lie & role probability engine 100% locally** (zero network requests, zero API keys), and gives you a **1-tap Copy Prompt** button to paste into ChatGPT, Claude, or Gemini whenever you want a second opinion.
 
 <p align="center">
   <img src="./docs/demo.gif" alt="Secret Hitler Online Companion live demo showing automatic WebSocket tracking, 1-tap verbal claims, conflict flagging, and live Bayesian suspicion odds" width="760">
@@ -12,18 +12,16 @@ A zero-dependency browser userscript for **[secret-hitler.online](https://secret
 
 ## ✨ Features
 
-- **Zero-effort auto-tracking via WebSocket:** Automatically captures player seating, your own secret role, every **Ja/Nein election vote**, enacted Liberal/Fascist policies, failed elections, chaos top-decks, vetoes, executions, special elections, investigations, peeks, and your own drawn/passed cards.
-- **Exact deterministic Bayesian math (runs 100% locally):**
+- **Zero-effort WebSocket tracking:** Automatically captures seating, your own secret role, every **Ja/Nein election vote**, enacted policies, failed elections, chaos top-decks, vetoes, executions, special elections, investigations, peeks, and your own drawn/passed cards. Never peeks at other players' hidden cards.
+- **Exact deterministic Bayesian math (100% local JS, zero network calls):**
   - **Retrospective hypergeometric draw odds** across each reshuffle round (accounting for chaos top-decks and vetoes).
-  - **Hard deck-conservation deductions** (parameter-free): flags `PROVEN FALSE` claims, `IMPOSSIBLE` `1F2L + Conflict` stories, round `minLies` lower bounds, and `≠Hitler` eliminations (any Chancellor who survived election at 3+ Fascist policies, or any non-Hitler execution).
-  - **Exact role posteriors (`P(Fascist)` & `P(Hitler)`):** enumerates every valid `(FascistSet, Hitler)` assignment ($\le 840$ for 5–10 players) combining deck conservation, state-dependent push rates, cautious blind-Hitler modeling in 7+ player games, nominations, powers, policy-peek cross-checks, and Ja/Nein vote patterns.
-  - **My Role vs. Table Neutral toggle:** Condition the odds on your own known Liberal card — or flip to *Table Neutral* to see how suspicious you look to everyone else.
-- **Built-in AI Chat + 1-Tap Snapshot Copy:**
-  - Bring your own **Google Gemini** (`gemini-2.5-flash`) or **OpenAI** (`gpt-4o-mini`) API key (stored only in your browser's `localStorage`) to chat directly with an AI strategist that sees the exact live board, Bayesian leaderboard, vote history, and your verbal table-talk notes.
-  - **No API key?** Tap **📋 Copy Full Snapshot** to copy a clean Markdown summary of the game + odds + votes to your clipboard and paste it into any AI chat.
-- **Mobile-first Shadow DOM HUD:** Collapsible top-right `🕵️` pill that opens a thumb-friendly bottom sheet without clashing with the site's CSS.
+  - **Hard deck-conservation deductions** (parameter-free): flags `PROVEN FALSE` claims, `IMPOSSIBLE` `1F2L + Conflict` stories, round `minLies` lower bounds, and `≠Hitler` eliminations.
+  - **Exact role posteriors (`P(Fascist)` & `P(Hitler)`):** enumerates every valid `(FascistSet, Hitler)` assignment ($\le 840$ for 5–10 players) combining deck conservation, state-dependent push rates, cautious blind-Hitler modeling in 7+ player games, nominations, powers, policy-peek cross-checks, and Ja/Nein votes.
+  - **Instant decision cues:** Highlights **Lowest Odds** (preferring eligible non-term-limited players) and **Most Suspect** right above the leaderboard, plus a 1-tap **My Role / Table Neutral** toggle.
+- **1-Tap Copy Prompt:** Copies a ready-to-paste Markdown prompt with the live board, Bayesian leaderboard, claims, and full Ja/Nein vote log so you can drop it into ChatGPT, Claude, or Gemini without managing API keys.
+- **Minimal 2-tab mobile HUD (`Odds` + `Log`):** Collapsible top-right `🕵️` pill shows the headline read without pulling your eyes away from the table.
 
-> **Fair-play note:** Social deduction games are way more fun when everyone is on the same page. Please check with your group before using probability trackers or AI assistants in a live game (or put it on a shared screen / use it for post-game reviews!).
+> **Fair-play note:** Social deduction games are way more fun when everyone is on the same page. Please check with your group before using probability trackers in a live game (or put it on a shared screen / use it for post-game reviews!).
 
 ---
 
@@ -37,7 +35,7 @@ A zero-dependency browser userscript for **[secret-hitler.online](https://secret
    - Turn **Allow Extension** **ON**.
    - Set **All Websites** (or `secret-hitler.online`) to **Allow** (not *Ask*).
 5. Open **[secret-hitler.online](https://secret-hitler.online/)** in Safari:
-   - Tap the **page menu / puzzle icon** on the left of Safari's address bar → **Userscripts** → make sure **Secret Hitler Online Companion (Odds + AI)** is toggled **ON** (tap **Always Allow** if prompted).
+   - Tap the **page menu / puzzle icon** on the left of Safari's address bar → **Userscripts** → make sure **Secret Hitler Online Companion** is toggled **ON** (tap **Always Allow** if prompted).
    - **Reload the page** — the **🕵️ pill** will appear in the top-right corner.
 
 ---
@@ -55,16 +53,14 @@ A zero-dependency browser userscript for **[secret-hitler.online](https://secret
 
 ## 🎮 How to Use During a Game
 
-1. **Join a lobby on `secret-hitler.online`:** The top-right pill turns **green** once connected and shows a live summary (e.g. `🕵️ 1L·2F · Bob 74%`).
+1. **Join a lobby on `secret-hitler.online`:** The top-right pill turns **green** once connected and shows the live headline (`🕵️ 2L·3F · Sam 86%`).
 2. **Tap verbal claims (takes 1 second per government):**
-   - `secret-hitler.online` tracks public votes, policies, and powers automatically, while card claims are spoken aloud at the table / in voice chat.
-   - Whenever a government finishes (or an investigation/peek happens), the pill shows a **yellow dot**. Tap it and hit the button for what the President verbally claimed (`3F`, `2F1L`, `1F2L`, `3L`, plus `⚔ Conflict` if the Chancellor enacted Fascist despite a claimed Liberal).
-   - If *you* were President or investigator/peeker, your actual cards/result are auto-filled for you (and still editable if you bluffed!).
-3. **Read the 4 tabs:**
-   - **Odds:** Live `P(Fascist)` and `P(Hitler)` leaderboard, deck composition (`Draw` + estimated `L`/`F` remaining), round `minLies` warning, and a **View: My Role / Table Neutral** toggle.
-   - **Log & Votes:** Full chronological log of every government (tap any row to fix a claim) plus every election's complete **Ja / Nein** vote breakdown.
-   - **AI Chat:** Quick 1-tap strategy prompts (*Top suspects?*, *Vote patterns?*, *Best play?*) or custom questions — plus **📋 Copy Snapshot** if you prefer pasting into ChatGPT/Claude/T3 without entering an API key.
-   - **Settings:** Optional Gemini/OpenAI API key (stays in `localStorage`, never sent anywhere except the provider you pick), **Table Talk / Verbal Notes** box (injected into AI prompts), vote-modeling toggle, and game reset.
+   - Votes, policies, deck count, and powers track automatically. When a government finishes (or an investigation/peek happens), the pill shows a **yellow dot**.
+   - Tap the pill → tap the President's claimed hand (`3F`, `2F1L`, `1F2L`, `3L`) and optional **`⚔ Conflict`** → watch the odds update immediately → tap **`Done ✓`**.
+   - If *you* were President or investigator/peeker, your actual cards/result are auto-filled (and editable in **Log** if you bluffed).
+3. **Two clean tabs:**
+   - **Odds:** **Lowest Odds** / **Most Suspect** decision cards, live `P(Fascist)` & `P(Hitler)` leaderboard, **My Role / Table Neutral** toggle, deck composition, and **📋 Copy Prompt for AI**.
+   - **Log:** Chronological list of governments (tap to edit any claim or conflict), full **Ja / Nein** vote history for every election, and a **Reset** button.
 
 ---
 
@@ -94,7 +90,7 @@ npm test
 src/
   math.js      # Clean-room hypergeometric, conservation DP, and Bayesian role engine
   rules.js     # Secret Hitler deck, reshuffle, rotation, term-limit & power reducer
-  overlay.js   # secret-hitler.online WebSocket hook, Shadow DOM HUD & AI chat client
+  overlay.js   # secret-hitler.online WebSocket hook & minimal 2-tab Shadow DOM HUD
 scripts/
   build.js     # Zero-dep bundler producing dist/secret-hitler-online-companion.user.js
 dist/
@@ -107,7 +103,7 @@ test/
 
 ## 🙏 Acknowledgments
 
-- Inspired by the Bayesian probability & honesty modeling ideas explored in [TimothyHadfield/secret-hitler-companion](https://github.com/TimothyHadfield/secret-hitler-companion) (this repository is a clean-room MIT-licensed implementation tailored for live `secret-hitler.online` WebSocket tracking and mobile AI chat).
+- Inspired by the Bayesian probability & honesty modeling ideas explored in [TimothyHadfield/secret-hitler-companion](https://github.com/TimothyHadfield/secret-hitler-companion) (this repository is a clean-room MIT-licensed implementation tailored for live `secret-hitler.online` WebSocket tracking).
 - Built to integrate with the open-source [ShrimpCryptid/Secret-Hitler-Online](https://github.com/ShrimpCryptid/Secret-Hitler-Online) web client.
 - Game-theory & Bayesian deduction references: Helmer Aslaksen (*Secret Hitler and Bayes' Theorem*, MAT4010), Cornell INFO 2040 (*Testing the Chancellor*), and GRAIL (arXiv:2506.17788).
 - *Secret Hitler* was designed by Mike Boxleiter, Tommy Maranges, and Max Temkin, illustrated by Mackenzie Schubert.

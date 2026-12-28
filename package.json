@@ -1,7 +1,7 @@
 {
   "name": "secret-hitler-online-companion",
-  "version": "1.0.0",
-  "description": "Zero-dependency browser userscript for secret-hitler.online: auto-tracks WebSocket game state & Ja/Nein votes, computes exact Bayesian lie/role odds, and provides a mobile-friendly AI chat overlay.",
+  "version": "1.1.0",
+  "description": "Zero-dependency browser userscript for secret-hitler.online: auto-tracks WebSocket game state & Ja/Nein votes, computes exact local Bayesian lie/role odds, and copies a structured prompt for any AI chat.",
   "license": "MIT",
   "author": "David Zhang",
   "repository": {
