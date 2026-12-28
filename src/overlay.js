@@ -137,18 +137,39 @@
     saveStore();
   }
 
+  function sanitizePacket(msg) {
+    const clean = Object.assign({}, msg);
+    if (!store.myName || clean.president !== store.myName) {
+      delete clean.presidentChoices;
+      delete clean.peek;
+    }
+    if (!store.myName || clean.chancellor !== store.myName) {
+      delete clean.chancellorChoices;
+    }
+    return clean;
+  }
+
   function handlePacket(msg) {
     if (!msg || typeof msg !== "object") return;
+    // Live secret-hitler.online server sends kebab-case keys ("player-order", "user-votes", "target");
+    // normalize top-level keys to camelCase so both live and upstream formats work identically.
+    msg = Object.fromEntries(
+      Object.entries(msg).map(([k, v]) => [k.replace(/-([a-z])/g, (_, c) => c.toUpperCase()), v])
+    );
     store.wsPackets++;
 
     if (msg.type === "investigation") {
+      // Only auto-accept private investigation packets when we are confirmed as the investigating President.
+      const isInvestigator = !!(store.myName && prevRaw && prevRaw.president === store.myName);
+      if (!isInvestigator) return;
+      const targetName = msg.targetUser || msg.target;
       store.pendingInvestigation = {
-        target: msg.target,
+        target: targetName,
         party: policyShort(msg.investigation),
       };
       const lg = lastGovEvent();
       if (lg && lg.power && lg.power.type === "invest" && !lg.power.party) {
-        const ti = playerIdx(msg.target);
+        const ti = playerIdx(targetName);
         if (ti >= 0) lg.power.targetIdx = ti;
         lg.power.party = policyShort(msg.investigation);
         lg.power.autoFilled = true;
@@ -163,15 +184,23 @@
     const order = Array.isArray(msg.playerOrder) ? msg.playerOrder : [];
     if (!order.length) return;
 
-    if (store.myName && msg.players && msg.players[store.myName] && msg.players[store.myName].id) {
-      store.myRole = String(msg.players[store.myName].id).toUpperCase();
-    } else if (msg.players) {
+    // Establish & validate our own seat identity BEFORE sanitizing private packet fields.
+    if (store.myName && !order.includes(store.myName)) {
+      store.myName = "";
+      store.myRole = null;
+    }
+    if (msg.players) {
       const withId = Object.keys(msg.players).filter((k) => msg.players[k] && msg.players[k].id);
-      if (withId.length === 1 && !store.myName) {
+      if (withId.length === 1) {
+        // Sole identified seat in this packet is unambiguously us.
         store.myName = withId[0];
         store.myRole = String(msg.players[withId[0]].id).toUpperCase();
+      } else if (store.myName && msg.players[store.myName] && msg.players[store.myName].id) {
+        store.myRole = String(msg.players[store.myName].id).toUpperCase();
       }
     }
+
+    msg = sanitizePacket(msg);
 
     const orderChanged =
       store.players.length !== order.length ||
@@ -195,13 +224,14 @@
       });
     }
 
-    if (Array.isArray(msg.presidentChoices) && msg.presidentChoices.length === 3) {
+    // Only ever read private hands/peeks belonging to our own positively identified seat.
+    if (store.myName && msg.president === store.myName && Array.isArray(msg.presidentChoices) && msg.presidentChoices.length === 3) {
       store.pendingActualDraw = msg.presidentChoices.map(policyShort);
     }
-    if (Array.isArray(msg.chancellorChoices) && msg.chancellorChoices.length === 2) {
+    if (store.myName && msg.chancellor === store.myName && Array.isArray(msg.chancellorChoices) && msg.chancellorChoices.length === 2) {
       store.pendingActualPass = msg.chancellorChoices.map(policyShort);
     }
-    if (Array.isArray(msg.peek) && msg.peek.length === 3) {
+    if (store.myName && msg.president === store.myName && Array.isArray(msg.peek) && msg.peek.length === 3) {
       store.pendingPeek = msg.peek.map(policyShort);
     }
 
@@ -284,20 +314,21 @@
         const pIdx = Math.max(0, playerIdx(presName));
         const cIdx = Math.max(0, playerIdx(chanName));
         const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
-        store.events.push({
-          type: "gov",
-          presidentIdx: pIdx,
-          chancellorIdx: cIdx,
-          enacted: null,
-          vetoed: true,
-          claimLibs: myDrawLibs != null ? myDrawLibs : 0,
-          claimEntered: myDrawLibs != null,
-          conflict: false,
-          chanClaim: null,
-          actualDraw: store.pendingActualDraw,
-          actualPass: store.pendingActualPass,
-          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-        });
+          store.events.push({
+            type: "gov",
+            presidentIdx: pIdx,
+            chancellorIdx: cIdx,
+            enacted: null,
+            vetoed: true,
+            claimLibs: myDrawLibs != null ? myDrawLibs : 0,
+            claimEntered: myDrawLibs != null,
+            claimDismissed: myDrawLibs != null,
+            conflict: false,
+            chanClaim: null,
+            actualDraw: store.pendingActualDraw,
+            actualPass: store.pendingActualPass,
+            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+          });
         if (lastSeenVotes) {
           store.voteLog.push({
             turn: store.voteLog.length + 1,
@@ -341,6 +372,7 @@
             vetoed: false,
             claimLibs: defaultClaim,
             claimEntered: myDrawLibs != null,
+            claimDismissed: myDrawLibs != null,
             conflict: false,
             chanClaim: null,
             actualDraw: store.pendingActualDraw,
@@ -385,16 +417,33 @@
       const sig = `hitler:${pIdx}:${cIdx}`;
       if (sig !== lastLoggedSignature) {
         lastLoggedSignature = sig;
-        store.events.push({ type: "hitler", presidentIdx: pIdx, chancellorIdx: cIdx });
+        store.events.push({
+          type: "hitler",
+          presidentIdx: pIdx,
+          chancellorIdx: cIdx,
+          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+        });
+        if (lastSeenVotes) {
+          store.voteLog.push({
+            turn: store.voteLog.length + 1,
+            pres: msg.president,
+            chan: msg.chancellor,
+            passed: true,
+            enacted: "HITLER",
+            votes: Object.assign({}, lastSeenVotes),
+          });
+          lastSeenVotes = null;
+        }
         saveStore();
       }
     }
 
     // 6. Presidential Powers resolution
     const lg = lastGovEvent();
+    const targetName = msg.targetUser || msg.target;
     if (lg && prevRaw && oldState !== newState) {
-      if (oldState === "PRESIDENTIAL_POWER_EXECUTION" && msg.targetUser) {
-        const ki = playerIdx(msg.targetUser);
+      if (oldState === "PRESIDENTIAL_POWER_EXECUTION" && targetName) {
+        const ki = playerIdx(targetName);
         if (ki >= 0) {
           lg.power = {
             type: "kill",
@@ -403,17 +452,17 @@
           };
           saveStore();
         }
-      } else if (oldState === "PRESIDENTIAL_POWER_ELECTION" && msg.targetUser) {
-        const ci = playerIdx(msg.targetUser);
+      } else if (oldState === "PRESIDENTIAL_POWER_ELECTION" && targetName) {
+        const ci = playerIdx(targetName);
         if (ci >= 0) {
           lg.power = { type: "special", chosenIdx: ci };
           saveStore();
         }
-      } else if (oldState === "PRESIDENTIAL_POWER_INVESTIGATE" && msg.targetUser) {
-        const ti = playerIdx(msg.targetUser);
+      } else if (oldState === "PRESIDENTIAL_POWER_INVESTIGATE" && targetName) {
+        const ti = playerIdx(targetName);
         if (ti >= 0) {
           const autoParty =
-            store.pendingInvestigation && store.pendingInvestigation.target === msg.targetUser
+            store.pendingInvestigation && store.pendingInvestigation.target === targetName
               ? store.pendingInvestigation.party
               : null;
           lg.power = {
@@ -452,11 +501,17 @@
           const lobby = u.searchParams.get("lobby") || "";
           const name = u.searchParams.get("name") || "";
           if (lobby && lobby !== store.lobby) {
+            store = emptyStore();
+            prevRaw = null;
+            lastLoggedSignature = "";
+            lastSeenVotes = null;
             if (!tryLoadLobby(lobby)) {
               store.lobby = lobby;
             }
+            store.myName = name || store.myName || "";
+          } else if (name) {
+            store.myName = name;
           }
-          if (name) store.myName = name;
           store.wsConnected = true;
           ws.addEventListener("open", () => {
             store.wsConnected = true;
@@ -741,7 +796,8 @@
   function pendingClaimEvent() {
     for (let i = store.events.length - 1; i >= 0; i--) {
       const e = store.events[i];
-      if (e.type === "gov" && !e.claimEntered) return { ev: e, idx: i };
+      const dismissed = e.claimDismissed === true || (e.claimDismissed === undefined && e.claimEntered === true);
+      if (e.type === "gov" && !dismissed) return { ev: e, idx: i };
       if (e.type === "gov" && e.power && e.power.type === "invest" && !e.power.party)
         return { ev: e, idx: i, needPower: "invest" };
       if (e.type === "gov" && e.power && e.power.type === "peek" && !e.power.order)
@@ -880,7 +936,7 @@
         </button>
         ${toastMsg ? `<div class="toast">${escapeHtml(toastMsg)}</div>` : ""}
       `;
-      root.getElementById("open-fab").onclick = () => {
+      shadowRoot.getElementById("open-fab").onclick = () => {
         uiOpen = true;
         renderUI();
       };
@@ -920,13 +976,18 @@
         } else {
           bodyHtml += `
             <div class="card alert">
-              <div style="font-weight:700;font-size:13px;">🗣️ Verbal claim needed: ${escapeHtml(pres)} (P) + ${escapeHtml(chan)} (C)</div>
-              <div class="muted">Enacted: <b>${ev.vetoed ? "VETO" : ev.enacted === "L" ? "LIBERAL" : "FASCIST"}</b>. Tap what ${escapeHtml(pres)} claimed to draw:</div>
+              <div class="row">
+                <div style="font-weight:700;font-size:13px;">🗣️ Verbal claim: ${escapeHtml(pres)} (P) + ${escapeHtml(chan)} (C)</div>
+                ${ev.claimEntered ? `<button class="btn sm primary" data-dismiss-claim="${pending.idx}">Done ✓</button>` : ""}
+              </div>
+              <div class="muted">Enacted: <b>${ev.vetoed ? "VETO" : ev.enacted === "L" ? "LIBERAL" : "FASCIST"}</b>. Tap claimed hand (and ⚔ Conflict if Chancellor disagreed):</div>
               <div class="btn-row">
-                <button class="btn" data-claim="${pending.idx}:0">3F</button>
-                <button class="btn" data-claim="${pending.idx}:1">2F1L</button>
-                <button class="btn" data-claim="${pending.idx}:2">1F2L</button>
-                <button class="btn" data-claim="${pending.idx}:3">3L</button>
+                ${[0, 1, 2, 3]
+                  .map(
+                    (k) =>
+                      `<button class="btn ${ev.claimEntered && ev.claimLibs === k ? "active" : ""}" data-claim="${pending.idx}:${k}">${handLabel(k)}</button>`
+                  )
+                  .join("")}
                 <button class="btn fac ${ev.conflict ? "active" : ""}" data-conflict="${pending.idx}">⚔ Conflict</button>
               </div>
             </div>`;
@@ -1129,11 +1190,11 @@
       ${toastMsg ? `<div class="toast">${escapeHtml(toastMsg)}</div>` : ""}
     `;
 
-    root.getElementById("close-btn").onclick = () => {
+    shadowRoot.getElementById("close-btn").onclick = () => {
       uiOpen = false;
       renderUI();
     };
-    root.getElementById("backdrop").onclick = (e) => {
+    shadowRoot.getElementById("backdrop").onclick = (e) => {
       if (e.target.id === "backdrop") {
         uiOpen = false;
         renderUI();
@@ -1162,7 +1223,16 @@
         const ev = store.events[Number(el.getAttribute("data-conflict"))];
         if (ev) {
           ev.conflict = !ev.conflict;
-          ev.claimEntered = true;
+          saveStore();
+          renderUI();
+        }
+      };
+    });
+    root.querySelectorAll("[data-dismiss-claim]").forEach((el) => {
+      el.onclick = () => {
+        const ev = store.events[Number(el.getAttribute("data-dismiss-claim"))];
+        if (ev) {
+          ev.claimDismissed = true;
           saveStore();
           renderUI();
         }
@@ -1192,7 +1262,7 @@
       };
     });
 
-    const toggleView = root.getElementById("toggle-view");
+    const toggleView = shadowRoot.getElementById("toggle-view");
     if (toggleView) {
       toggleView.onclick = () => {
         config.useMyRole = !config.useMyRole;
@@ -1201,7 +1271,7 @@
       };
     }
 
-    const copyBtn = root.getElementById("copy-snap-btn");
+    const copyBtn = shadowRoot.getElementById("copy-snap-btn");
     if (copyBtn) {
       copyBtn.onclick = async () => {
         const txt = buildTextSnapshot(computeAnalysis());
@@ -1213,9 +1283,9 @@
           ta.value = txt;
           document.body.appendChild(ta);
           ta.select();
-          document.execCommand("copy");
+          const copied = document.execCommand("copy");
           ta.remove();
-          showToast("Copied snapshot!");
+          showToast(copied ? "Copied snapshot!" : "Copy blocked — select manually");
         }
       };
     }
@@ -1243,8 +1313,8 @@
     root.querySelectorAll("[data-quick-ask]").forEach((el) => {
       el.onclick = () => sendChat(el.getAttribute("data-quick-ask"));
     });
-    const chatSend = root.getElementById("chat-send");
-    const chatInput = root.getElementById("chat-input");
+    const chatSend = shadowRoot.getElementById("chat-send");
+    const chatInput = shadowRoot.getElementById("chat-input");
     if (chatSend && chatInput) {
       chatSend.onclick = () => sendChat(chatInput.value);
       chatInput.onkeydown = (e) => {
@@ -1252,27 +1322,27 @@
       };
     }
 
-    const cfgSave = root.getElementById("cfg-save");
+    const cfgSave = shadowRoot.getElementById("cfg-save");
     if (cfgSave) {
       cfgSave.onclick = () => {
-        config.provider = root.getElementById("cfg-provider").value;
-        config.apiKey = root.getElementById("cfg-key").value;
-        config.model = root.getElementById("cfg-model").value;
-        config.useMyRole = root.getElementById("cfg-role").checked;
-        config.includeVotes = root.getElementById("cfg-votes").checked;
+        config.provider = shadowRoot.getElementById("cfg-provider").value;
+        config.apiKey = shadowRoot.getElementById("cfg-key").value;
+        config.model = shadowRoot.getElementById("cfg-model").value;
+        config.useMyRole = shadowRoot.getElementById("cfg-role").checked;
+        config.includeVotes = shadowRoot.getElementById("cfg-votes").checked;
         saveConfig(config);
         showToast("Settings saved!");
       };
     }
-    const notesSave = root.getElementById("notes-save");
+    const notesSave = shadowRoot.getElementById("notes-save");
     if (notesSave) {
       notesSave.onclick = () => {
-        config.notes = root.getElementById("cfg-notes").value;
+        config.notes = shadowRoot.getElementById("cfg-notes").value;
         saveConfig(config);
         showToast("Notes saved!");
       };
     }
-    const resetBtn = root.getElementById("reset-game");
+    const resetBtn = shadowRoot.getElementById("reset-game");
     if (resetBtn) {
       resetBtn.onclick = () => {
         if (store.lobby) localStorage.removeItem(STORAGE_PREFIX + store.lobby);
@@ -1283,7 +1353,7 @@
         showToast("Tracked game reset!");
       };
     }
-    const clearChat = root.getElementById("clear-chat");
+    const clearChat = shadowRoot.getElementById("clear-chat");
     if (clearChat) {
       clearChat.onclick = () => {
         store.chat = [];

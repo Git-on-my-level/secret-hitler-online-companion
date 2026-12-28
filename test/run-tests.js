@@ -276,4 +276,232 @@ test("bundled userscript tracks secret-hitler.online packets cleanly", () => {
   assert(snap.includes("Election Votes (Ja / Nein)"));
 });
 
+test("kebab-case live server packets, anti-cheat card filtering, and Shadow DOM open/render", () => {
+  const bundlePath = path.resolve(__dirname, "../dist/secret-hitler-online-companion.user.js");
+  const code = fs.readFileSync(bundlePath, "utf8");
+  assert(!code.includes("root.getElementById("), "Must never call getElementById on a div Element");
+
+  const listeners = {};
+  class MockWS {
+    constructor(url) {
+      this.url = url;
+    }
+    addEventListener(type, fn) {
+      (listeners[type] = listeners[type] || []).push(fn);
+    }
+  }
+  const storage = {};
+  const byId = {};
+  const makeEl = (id) => ({
+    id,
+    innerHTML: "",
+    style: {},
+    onclick: null,
+    onkeydown: null,
+    value: "",
+    checked: false,
+    querySelectorAll: () => [],
+    getAttribute: () => "",
+  });
+  const appDiv = makeEl("app");
+  // Element itself intentionally does NOT have getElementById (matches real browser DOM)
+  const fakeShadow = {
+    set innerHTML(_v) {},
+    getElementById: (id) => {
+      if (id === "app") return appDiv;
+      if (!byId[id]) byId[id] = makeEl(id);
+      return byId[id];
+    },
+  };
+  const sandbox = {
+    window: {},
+    location: { href: "https://secret-hitler.online/?lobby=LIVE" },
+    document: {
+      readyState: "complete",
+      body: { appendChild() {} },
+      createElement: () => ({ style: {}, attachShadow: () => fakeShadow }),
+      addEventListener() {},
+    },
+    localStorage: {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+      removeItem: (k) => { delete storage[k]; },
+    },
+    URL,
+    console,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.window = sandbox;
+  sandbox.window.WebSocket = MockWS;
+  vm.runInNewContext(code, sandbox);
+
+  // Clicking the FAB must open the drawer without throwing
+  assert.strictEqual(typeof byId["open-fab"].onclick, "function");
+  byId["open-fab"].onclick();
+  assert.strictEqual(typeof byId["close-btn"].onclick, "function");
+
+  new sandbox.window.WebSocket("wss://secret-hitler-online.fly.dev/game?name=David&lobby=LIVE");
+  const emit = (obj) => (listeners.message || []).forEach((fn) => fn({ data: JSON.stringify(obj) }));
+
+  const players = {
+    David: { alive: true, investigated: false, id: "LIBERAL" },
+    Bot1: { alive: true, investigated: false },
+    Bot2: { alive: true, investigated: false },
+    Bot3: { alive: true, investigated: false },
+    Bot4: { alive: true, investigated: false },
+  };
+  const order = Object.keys(players);
+  const kPkt = (extra) =>
+    Object.assign(
+      {
+        type: "game",
+        "player-order": order,
+        players,
+        president: "Bot1",
+        chancellor: "Bot2",
+        "liberal-policies": 0,
+        "fascist-policies": 0,
+        "election-tracker": 0,
+        "election-tracker-advanced": false,
+        "draw-size": 17,
+        "discard-size": 0,
+        "user-votes": {},
+        "veto-occurred": false,
+        "last-policy": "",
+        "last-state": "SETUP",
+      },
+      extra
+    );
+
+  emit(kPkt({ state: "CHANCELLOR_NOMINATION" }));
+  emit(kPkt({ state: "CHANCELLOR_VOTING", "last-state": "CHANCELLOR_NOMINATION" }));
+  // Server leaks Bot1's president-choices & Bot2's chancellor-choices; companion MUST ignore them
+  emit(
+    kPkt({
+      state: "LEGISLATIVE_PRESIDENT",
+      "last-state": "CHANCELLOR_VOTING",
+      "user-votes": { David: true, Bot1: true, Bot2: true, Bot3: false, Bot4: false },
+      "president-choices": ["LIBERAL", "LIBERAL", "FASCIST"],
+    })
+  );
+  emit(
+    kPkt({
+      state: "LEGISLATIVE_CHANCELLOR",
+      "last-state": "LEGISLATIVE_PRESIDENT",
+      "chancellor-choices": ["LIBERAL", "FASCIST"],
+      "draw-size": 14,
+      "discard-size": 2,
+    })
+  );
+  emit(
+    kPkt({
+      state: "PRESIDENTIAL_POWER_PEEK",
+      "last-state": "LEGISLATIVE_CHANCELLOR",
+      "fascist-policies": 1,
+      "last-policy": "FASCIST",
+      peek: ["LIBERAL", "FASCIST", "FASCIST"],
+      "draw-size": 14,
+      "discard-size": 2,
+    })
+  );
+  emit(
+    kPkt({
+      state: "POST_LEGISLATIVE",
+      "last-state": "PRESIDENTIAL_POWER_PEEK",
+      "fascist-policies": 1,
+      "last-policy": "FASCIST",
+      "draw-size": 14,
+      "discard-size": 2,
+    })
+  );
+
+  const api = sandbox.window.__SH_COMPANION__;
+  const st = api.getStore();
+  assert.strictEqual(st.events.length, 1);
+  assert.strictEqual(st.voteLog.length, 1);
+  assert.strictEqual(st.events[0].claimEntered, false, "Must NOT auto-fill another player's secret hand");
+  assert.strictEqual(st.events[0].actualDraw, null, "Must NOT store another player's secret draw");
+  assert.strictEqual(st.events[0].actualPass, null, "Must NOT store another player's secret pass");
+  assert.strictEqual(st.events[0].power.type, "peek");
+  assert.strictEqual(st.events[0].power.order, null, "Must NOT leak another player's peek cards");
+  assert.strictEqual(st.lastRaw.presidentChoices, undefined, "Must sanitize other player's presidentChoices from lastRaw");
+  assert.strictEqual(st.lastRaw.chancellorChoices, undefined, "Must sanitize other player's chancellorChoices from lastRaw");
+  assert.strictEqual(st.lastRaw.peek, undefined, "Must sanitize other player's peek from lastRaw");
+
+  // Bare `target` field on execution power + Hitler-election vote logging
+  emit(
+    kPkt({
+      state: "PRESIDENTIAL_POWER_EXECUTION",
+      "last-state": "LEGISLATIVE_CHANCELLOR",
+      "fascist-policies": 4,
+      "last-policy": "FASCIST",
+      "draw-size": 11,
+      "discard-size": 2,
+    })
+  );
+  emit(
+    kPkt({
+      state: "POST_LEGISLATIVE",
+      "last-state": "PRESIDENTIAL_POWER_EXECUTION",
+      "fascist-policies": 4,
+      target: "Bot4",
+      "draw-size": 11,
+      "discard-size": 2,
+    })
+  );
+  const lastG = st.events.filter((e) => e.type === "gov").slice(-1)[0];
+  assert.strictEqual(lastG.power.type, "kill", "Must resolve execution from bare `target` key");
+  assert.strictEqual(lastG.power.killedIdx, 4);
+
+  // Hitler elected Chancellor logs final vote too
+  emit(
+    kPkt({
+      state: "FASCIST_VICTORY_ELECTION",
+      "last-state": "CHANCELLOR_VOTING",
+      "fascist-policies": 4,
+      president: "Bot1",
+      chancellor: "Bot3",
+      "user-votes": { David: false, Bot1: true, Bot2: true, Bot3: true },
+    })
+  );
+  assert.strictEqual(st.voteLog[st.voteLog.length - 1].enacted, "HITLER", "Final Hitler-election vote must be logged");
+
+  // Switching to a new lobby WITHOUT a ?name= param must clear stale identity ("David")
+  // and establish the new sole identified seat ("Bot3") BEFORE sanitizing private hands.
+  listeners.message = [];
+  new sandbox.window.WebSocket("wss://secret-hitler-online.fly.dev/game?lobby=NEW2");
+  const players2 = {
+    David: { alive: true, investigated: false },
+    Bot1: { alive: true, investigated: false },
+    Bot2: { alive: true, investigated: false },
+    Bot3: { alive: true, investigated: false, id: "LIBERAL" },
+    Bot4: { alive: true, investigated: false },
+  };
+  emit({
+    type: "game",
+    state: "LEGISLATIVE_PRESIDENT",
+    "last-state": "CHANCELLOR_VOTING",
+    "player-order": Object.keys(players2),
+    players: players2,
+    president: "David",
+    chancellor: "Bot1",
+    "liberal-policies": 0,
+    "fascist-policies": 0,
+    "election-tracker": 0,
+    "election-tracker-advanced": false,
+    "draw-size": 17,
+    "discard-size": 0,
+    "user-votes": {},
+    "veto-occurred": false,
+    "last-policy": "",
+    "president-choices": ["LIBERAL", "LIBERAL", "FASCIST"],
+  });
+  const st2 = api.getStore();
+  assert.strictEqual(st2.lobby, "NEW2");
+  assert.strictEqual(st2.myName, "Bot3", "Must identify new sole-role seat instead of stale prior lobby name");
+  assert.strictEqual(st2.pendingActualDraw, null, "Must NOT capture David's private draw when we are Bot3");
+  assert.strictEqual(st2.lastRaw.presidentChoices, undefined, "Must sanitize David's private draw from lastRaw");
+});
+
 console.log(`\nAll ${passed} tests passed.`);

@@ -4,6 +4,10 @@
 
 A zero-dependency browser userscript for **[secret-hitler.online](https://secret-hitler.online/)** (works in **iOS Safari** and **desktop browsers**) that automatically hooks the game's WebSocket stream, tracks every vote/policy/power, runs an exact **Bayesian lie & role probability engine** locally in your browser, and includes an optional **AI strategy chat overlay**.
 
+<p align="center">
+  <img src="./docs/demo.gif" alt="Secret Hitler Online Companion live demo showing automatic WebSocket tracking, 1-tap verbal claims, conflict flagging, and live Bayesian suspicion odds" width="760">
+</p>
+
 ---
 
 ## ✨ Features
@@ -23,7 +27,7 @@ A zero-dependency browser userscript for **[secret-hitler.online](https://secret
 
 ---
 
-## 📱 Install on iPhone / iPad (iOS Safari — 30 seconds, no Xcode)
+## 📱 Install on iPhone / iPad (iOS Safari — no Xcode)
 
 1. Install the free, open-source **[Userscripts](https://apps.apple.com/us/app/userscripts/id1463298887)** app from the iOS App Store.
 2. Download **[`secret-hitler-online-companion.user.js`](https://raw.githubusercontent.com/Git-on-my-level/secret-hitler-online-companion/main/dist/secret-hitler-online-companion.user.js)** to your iPhone (tap the link → Share → **Save to Files**).
