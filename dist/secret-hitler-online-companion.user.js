@@ -1405,14 +1405,15 @@ const SHRules = (() => {
       const presName = prevRaw.president || msg.president;
       const chanName = prevRaw.chancellor || msg.chancellor;
       const pIdx = playerIdx(presName);
-      if (pIdx >= 0) {
+      const cIdx = playerIdx(chanName);
+      if (pIdx >= 0 && cIdx >= 0) {
         const sig = `fail:${curPolicies}:${newTracker}:${oldTracker}:${presName}:${chanName}:${newState}`;
         if (sig !== lastLoggedSignature) {
           lastLoggedSignature = sig;
           store.events.push({
             type: "fail",
             presidentIdx: pIdx,
-            chancellorIdx: playerIdx(chanName),
+            chancellorIdx: cIdx,
             votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
           });
           if (lastSeenVotes) {
@@ -1430,6 +1431,8 @@ const SHRules = (() => {
           lastSeenVotes = null;
           saveStore();
         }
+      } else {
+        lastSeenVotes = null;
       }
     }
     // 2. Successful Veto
@@ -1479,6 +1482,10 @@ const SHRules = (() => {
           lastSeenVotes = null;
           saveStore();
         }
+      } else {
+        store.pendingActualDraw = null;
+        store.pendingActualPass = null;
+        lastSeenVotes = null;
       }
     }
     // 3. Legislative Government Enacted a Policy (or Veto that triggered Chaos top-deck)
@@ -1533,6 +1540,10 @@ const SHRules = (() => {
             lastSeenVotes = null;
             saveStore();
           }
+        } else {
+          store.pendingActualDraw = null;
+          store.pendingActualPass = null;
+          lastSeenVotes = null;
         }
       } else if (fromLeg) {
         const presName = prevRaw.president || msg.lastPresident || msg.president;
@@ -1575,6 +1586,10 @@ const SHRules = (() => {
             lastSeenVotes = null;
             saveStore();
           }
+        } else {
+          store.pendingActualDraw = null;
+          store.pendingActualPass = null;
+          lastSeenVotes = null;
         }
       } else if (trackerHitThree) {
         const sig = `chaos:${newLib}:${newFac}`;
@@ -1592,7 +1607,7 @@ const SHRules = (() => {
     }
 
     // 5. Hitler elected Chancellor victory
-    if (newState === "FASCIST_VICTORY_ELECTION" && oldState !== "FASCIST_VICTORY_ELECTION") {
+    if (newState === "FASCIST_VICTORY_ELECTION" && !store.events.some((e) => e.type === "hitler")) {
       const pIdx = playerIdx(msg.president);
       const cIdx = playerIdx(msg.chancellor);
       if (pIdx >= 0 && cIdx >= 0) {

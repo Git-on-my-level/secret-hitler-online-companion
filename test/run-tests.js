@@ -874,9 +874,57 @@ test("F6: unmatched player names are skipped instead of clamped to seat 0", () =
   assert.strictEqual(api.getStore().events.filter((e) => e.type === "hitler").length, 0);
   assert.notStrictEqual(api.getAnalysis().derived.roleHitler[0], 1);
 
-  emit(mk({ state: "LEGISLATIVE_CHANCELLOR", president: "Ghost", chancellor: "Bob" }));
-  emit(mk({ state: "POST_LEGISLATIVE", president: "Ghost", chancellor: "Bob", fascistPolicies: 4, lastPolicy: "FASCIST" }));
-  assert.strictEqual(api.getStore().events.filter((e) => e.type === "gov").length, 0);
+  // Corrected Hitler victory packet right after an unmatched one must still be recorded (once)
+  emit(mk({ state: "FASCIST_VICTORY_ELECTION", president: "Alice", chancellor: "Bob" }));
+  emit(mk({ state: "FASCIST_VICTORY_ELECTION", president: "Alice", chancellor: "Bob" }));
+  const hitEvents = api.getStore().events.filter((e) => e.type === "hitler");
+  assert.strictEqual(hitEvents.length, 1);
+  assert.strictEqual(hitEvents[0].presidentIdx, 1);
+  assert.strictEqual(hitEvents[0].chancellorIdx, 2);
+
+  // Unmatched government must clear pending private cards & votes so next valid gov does not inherit them
+  const hLeak = createBundleHarness("F6LEAK");
+  const mkLeak = (extra) =>
+    Object.assign(
+      {
+        type: "game",
+        playerOrder: order,
+        players,
+        president: "David",
+        chancellor: "Ghost",
+        liberalPolicies: 0,
+        fascistPolicies: 0,
+        electionTracker: 0,
+        electionTrackerAdvanced: false,
+        userVotes: {},
+        vetoOccurred: false,
+        lastPolicy: "",
+      },
+      extra
+    );
+  hLeak.emit(mkLeak({ state: "LEGISLATIVE_PRESIDENT", presidentChoices: ["LIBERAL", "LIBERAL", "LIBERAL"], userVotes: { David: true, Alice: true, Bob: true, Carol: false, Eve: false } }));
+  hLeak.emit(mkLeak({ state: "LEGISLATIVE_CHANCELLOR" }));
+  hLeak.emit(mkLeak({ state: "POST_LEGISLATIVE", fascistPolicies: 1, lastPolicy: "FASCIST", userVotes: {} }));
+  assert.strictEqual(hLeak.api.getStore().events.length, 0, "Unmatched chancellor gov must be skipped");
+  assert.strictEqual(hLeak.api.getStore().pendingActualDraw, null, "Skipped unmatched gov must clear pendingActualDraw");
+  // Now run a valid Alice -> Bob gov enacting F with no private cards or votes
+  hLeak.emit(mkLeak({ state: "LEGISLATIVE_CHANCELLOR", president: "Alice", chancellor: "Bob", fascistPolicies: 1, userVotes: {} }));
+  hLeak.emit(mkLeak({ state: "POST_LEGISLATIVE", president: "Alice", chancellor: "Bob", fascistPolicies: 2, lastPolicy: "FASCIST", userVotes: {} }));
+  const leakGovs = hLeak.api.getStore().events.filter((e) => e.type === "gov");
+  assert.strictEqual(leakGovs.length, 1);
+  assert.strictEqual(leakGovs[0].actualDraw, null, "Next valid gov must NOT inherit skipped gov's LLL draw");
+  assert.strictEqual(leakGovs[0].votes, null, "Next valid gov must NOT inherit skipped gov's ballot");
+  assert.strictEqual(leakGovs[0].claimEntered, false);
+
+  // Unmatched chancellor on failed election must be skipped and clear lastSeenVotes
+  const hFail = createBundleHarness("F6FAIL");
+  hFail.emit(mkLeak({ state: "CHANCELLOR_VOTING", president: "Alice", chancellor: "Ghost", userVotes: { David: false, Alice: true, Bob: false, Carol: false, Eve: false } }));
+  hFail.emit(mkLeak({ state: "CHANCELLOR_NOMINATION", president: "Alice", chancellor: "Ghost", electionTracker: 1, electionTrackerAdvanced: true, userVotes: {} }));
+  assert.strictEqual(hFail.api.getStore().events.length, 0, "Failed election with unmatched chancellor must be skipped");
+  hFail.emit(mkLeak({ state: "CHANCELLOR_VOTING", president: "Alice", chancellor: "Bob", electionTracker: 1, userVotes: {} }));
+  hFail.emit(mkLeak({ state: "CHANCELLOR_NOMINATION", president: "Alice", chancellor: "Bob", electionTracker: 2, electionTrackerAdvanced: true, userVotes: {} }));
+  assert.strictEqual(hFail.api.getStore().events.length, 1);
+  assert.strictEqual(hFail.api.getStore().events[0].votes, null, "Skipped unmatched fail must clear lastSeenVotes");
 
   // Defense in SHRules against negative forcedHitler index
   const d = SHRules.deriveGameState({
