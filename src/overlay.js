@@ -273,30 +273,32 @@
     ) {
       const presName = prevRaw.president || msg.president;
       const chanName = prevRaw.chancellor || msg.chancellor;
-      const sig = `fail:${curPolicies}:${newTracker}:${oldTracker}:${presName}:${chanName}:${newState}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        const pIdx = Math.max(0, playerIdx(presName));
-        store.events.push({
-          type: "fail",
-          presidentIdx: pIdx,
-          chancellorIdx: playerIdx(chanName),
-          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-        });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: presName,
-            chan: chanName,
-            passed: false,
-            votes: Object.assign({}, lastSeenVotes),
+      const pIdx = playerIdx(presName);
+      if (pIdx >= 0) {
+        const sig = `fail:${curPolicies}:${newTracker}:${oldTracker}:${presName}:${chanName}:${newState}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          store.events.push({
+            type: "fail",
+            presidentIdx: pIdx,
+            chancellorIdx: playerIdx(chanName),
+            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
           });
+          if (lastSeenVotes) {
+            store.voteLog.push({
+              turn: store.voteLog.length + 1,
+              pres: presName,
+              chan: chanName,
+              passed: false,
+              votes: Object.assign({}, lastSeenVotes),
+            });
+          }
+          if (trackerHitThree && policyAdded && enactedPol) {
+            store.events.push({ type: "chaos", enacted: enactedPol });
+          }
+          lastSeenVotes = null;
+          saveStore();
         }
-        if (trackerHitThree && policyAdded && enactedPol) {
-          store.events.push({ type: "chaos", enacted: enactedPol });
-        }
-        lastSeenVotes = null;
-        saveStore();
       }
     }
     // 2. Successful Veto
@@ -309,19 +311,20 @@
     ) {
       const presName = prevRaw.president || msg.president;
       const chanName = prevRaw.chancellor || msg.chancellor;
-      const sig = `veto:${curPolicies}:${newTracker}:${presName}:${chanName}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        const pIdx = Math.max(0, playerIdx(presName));
-        const cIdx = Math.max(0, playerIdx(chanName));
-        const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+      const pIdx = playerIdx(presName);
+      const cIdx = playerIdx(chanName);
+      if (pIdx >= 0 && cIdx >= 0) {
+        const sig = `veto:${curPolicies}:${newTracker}:${presName}:${chanName}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
           store.events.push({
             type: "gov",
             presidentIdx: pIdx,
             chancellorIdx: cIdx,
             enacted: null,
             vetoed: true,
-            claimLibs: myDrawLibs != null ? myDrawLibs : 0,
+            claimLibs: myDrawLibs != null ? myDrawLibs : null,
             claimEntered: myDrawLibs != null,
             claimDismissed: myDrawLibs != null,
             conflict: false,
@@ -329,57 +332,6 @@
             actualDraw: store.pendingActualDraw,
             actualPass: store.pendingActualPass,
             votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-          });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: presName,
-            chan: chanName,
-            passed: true,
-            enacted: "VETO",
-            votes: Object.assign({}, lastSeenVotes),
-          });
-        }
-        if (trackerHitThree && policyAdded && enactedPol) {
-          store.events.push({ type: "chaos", enacted: enactedPol });
-        }
-        store.pendingActualDraw = null;
-        store.pendingActualPass = null;
-        lastSeenVotes = null;
-        saveStore();
-      }
-    }
-    // 3. Legislative Government Enacted a Policy
-    else if (prevRaw && policyAdded && enactedPol) {
-      const fromLeg =
-        oldState === "LEGISLATIVE_CHANCELLOR" ||
-        oldState === "LEGISLATIVE_PRESIDENT" ||
-        oldState === "LEGISLATIVE_PRESIDENT_VETO";
-      if (fromLeg) {
-        const presName = prevRaw.president || msg.lastPresident || msg.president;
-        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
-        const sig = `gov:${newLib}:${newFac}:${presName}:${chanName}`;
-        if (sig !== lastLoggedSignature) {
-          lastLoggedSignature = sig;
-          const pIdx = Math.max(0, playerIdx(presName));
-          const cIdx = Math.max(0, playerIdx(chanName));
-          const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
-          const defaultClaim = myDrawLibs != null ? myDrawLibs : enactedPol === "L" ? 1 : 0;
-          store.events.push({
-            type: "gov",
-            presidentIdx: pIdx,
-            chancellorIdx: cIdx,
-            enacted: enactedPol,
-            vetoed: false,
-            claimLibs: defaultClaim,
-            claimEntered: myDrawLibs != null,
-            claimDismissed: myDrawLibs != null,
-            conflict: false,
-            chanClaim: null,
-            actualDraw: store.pendingActualDraw,
-            actualPass: store.pendingActualPass,
-            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-            power: null,
           });
           if (lastSeenVotes) {
             store.voteLog.push({
@@ -387,7 +339,7 @@
               pres: presName,
               chan: chanName,
               passed: true,
-              enacted: enactedPol,
+              enacted: "VETO",
               votes: Object.assign({}, lastSeenVotes),
             });
           }
@@ -395,6 +347,103 @@
           store.pendingActualPass = null;
           lastSeenVotes = null;
           saveStore();
+        }
+      }
+    }
+    // 3. Legislative Government Enacted a Policy (or Veto that triggered Chaos top-deck)
+    else if (prevRaw && policyAdded && enactedPol) {
+      const vetoChaos =
+        msg.vetoOccurred &&
+        !prevRaw.vetoOccurred &&
+        trackerHitThree &&
+        (oldState === "LEGISLATIVE_PRESIDENT_VETO" || oldState === "LEGISLATIVE_CHANCELLOR");
+      const fromLeg =
+        oldState === "LEGISLATIVE_CHANCELLOR" ||
+        oldState === "LEGISLATIVE_PRESIDENT" ||
+        oldState === "LEGISLATIVE_PRESIDENT_VETO";
+      if (vetoChaos) {
+        const presName = prevRaw.president || msg.lastPresident || msg.president;
+        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
+        const pIdx = playerIdx(presName);
+        const cIdx = playerIdx(chanName);
+        if (pIdx >= 0 && cIdx >= 0) {
+          const sig = `veto-chaos:${newLib}:${newFac}:${presName}:${chanName}`;
+          if (sig !== lastLoggedSignature) {
+            lastLoggedSignature = sig;
+            const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+            store.events.push({
+              type: "gov",
+              presidentIdx: pIdx,
+              chancellorIdx: cIdx,
+              enacted: null,
+              vetoed: true,
+              claimLibs: myDrawLibs != null ? myDrawLibs : null,
+              claimEntered: myDrawLibs != null,
+              claimDismissed: myDrawLibs != null,
+              conflict: false,
+              chanClaim: null,
+              actualDraw: store.pendingActualDraw,
+              actualPass: store.pendingActualPass,
+              votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+            });
+            if (lastSeenVotes) {
+              store.voteLog.push({
+                turn: store.voteLog.length + 1,
+                pres: presName,
+                chan: chanName,
+                passed: true,
+                enacted: "VETO",
+                votes: Object.assign({}, lastSeenVotes),
+              });
+            }
+            store.events.push({ type: "chaos", enacted: enactedPol });
+            store.pendingActualDraw = null;
+            store.pendingActualPass = null;
+            lastSeenVotes = null;
+            saveStore();
+          }
+        }
+      } else if (fromLeg) {
+        const presName = prevRaw.president || msg.lastPresident || msg.president;
+        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
+        const pIdx = playerIdx(presName);
+        const cIdx = playerIdx(chanName);
+        if (pIdx >= 0 && cIdx >= 0) {
+          const sig = `gov:${newLib}:${newFac}:${presName}:${chanName}`;
+          if (sig !== lastLoggedSignature) {
+            lastLoggedSignature = sig;
+            const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+            store.events.push({
+              type: "gov",
+              presidentIdx: pIdx,
+              chancellorIdx: cIdx,
+              enacted: enactedPol,
+              vetoed: false,
+              claimLibs: myDrawLibs != null ? myDrawLibs : null,
+              claimEntered: myDrawLibs != null,
+              claimDismissed: myDrawLibs != null,
+              conflict: false,
+              chanClaim: null,
+              actualDraw: store.pendingActualDraw,
+              actualPass: store.pendingActualPass,
+              votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+              power: null,
+            });
+            if (lastSeenVotes) {
+              store.voteLog.push({
+                turn: store.voteLog.length + 1,
+                pres: presName,
+                chan: chanName,
+                passed: true,
+                enacted: enactedPol,
+                votes: Object.assign({}, lastSeenVotes),
+              });
+            }
+            store.pendingActualDraw = null;
+            store.pendingActualPass = null;
+            lastSeenVotes = null;
+            saveStore();
+          }
         }
       } else if (trackerHitThree) {
         const sig = `chaos:${newLib}:${newFac}`;
@@ -413,29 +462,31 @@
 
     // 5. Hitler elected Chancellor victory
     if (newState === "FASCIST_VICTORY_ELECTION" && oldState !== "FASCIST_VICTORY_ELECTION") {
-      const pIdx = Math.max(0, playerIdx(msg.president));
-      const cIdx = Math.max(0, playerIdx(msg.chancellor));
-      const sig = `hitler:${pIdx}:${cIdx}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        store.events.push({
-          type: "hitler",
-          presidentIdx: pIdx,
-          chancellorIdx: cIdx,
-          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-        });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: msg.president,
-            chan: msg.chancellor,
-            passed: true,
-            enacted: "HITLER",
-            votes: Object.assign({}, lastSeenVotes),
+      const pIdx = playerIdx(msg.president);
+      const cIdx = playerIdx(msg.chancellor);
+      if (pIdx >= 0 && cIdx >= 0) {
+        const sig = `hitler:${pIdx}:${cIdx}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          store.events.push({
+            type: "hitler",
+            presidentIdx: pIdx,
+            chancellorIdx: cIdx,
+            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
           });
-          lastSeenVotes = null;
+          if (lastSeenVotes) {
+            store.voteLog.push({
+              turn: store.voteLog.length + 1,
+              pres: msg.president,
+              chan: msg.chancellor,
+              passed: true,
+              enacted: "HITLER",
+              votes: Object.assign({}, lastSeenVotes),
+            });
+            lastSeenVotes = null;
+          }
+          saveStore();
         }
-        saveStore();
       }
     }
 
@@ -625,8 +676,10 @@
       );
     }
     if (d) {
+      const deckText =
+        d.drawLibs == null ? `Draw ${d.draw}` : `Draw ${d.draw} (est. ${d.drawLibs}L/${d.drawFasc}F)`;
       lines.push(
-        `Board: Liberal ${d.lib}/5 | Fascist ${d.fac}/6 | Election Tracker ${d.tracker}/3 | Draw ${d.draw} (est. ${d.drawLibs}L/${d.drawFasc}F) | Round ${d.round + 1}`
+        `Board: Liberal ${d.lib}/5 | Fascist ${d.fac}/6 | Election Tracker ${d.tracker}/3 | ${deckText} | Round ${d.round + 1}`
       );
     }
     if (raw) {
@@ -848,6 +901,36 @@
     renderUI();
   }
 
+  function pickNomination(candidates, fascistPolicies) {
+    const zone = fascistPolicies >= 3;
+    const primary = (p) => (zone ? p.pHitler : p.pFascist);
+    const secondary = (p) => (zone ? p.pFascist : p.pHitler);
+    let best = candidates[0] || null;
+    for (const p of candidates) {
+      if (
+        primary(p) < primary(best) ||
+        (primary(p) === primary(best) && secondary(p) < secondary(best))
+      ) {
+        best = p;
+      }
+    }
+    return { best, zone, score: best ? primary(best) : null };
+  }
+
+  function resetTrackedGame() {
+    if (store.lobby) localStorage.removeItem(STORAGE_PREFIX + store.lobby);
+    const keep = {
+      lobby: store.lobby,
+      myName: store.myName,
+      myRole: store.myRole,
+      wsConnected: store.wsConnected,
+    };
+    store = Object.assign(emptyStore(), keep);
+    prevRaw = null;
+    lastLoggedSignature = "";
+    lastSeenVotes = null;
+  }
+
   function renderUI() {
     if (!shadowRoot) {
       if (document.body) mountUI();
@@ -945,14 +1028,15 @@
         const minLies = curRound?.honesty?.minLies ?? 0;
         const othersAlive = analysis.leaderboard.filter((p) => !p.isMe && !p.dead);
         const eligibleAlive = othersAlive.filter((p) => !p.termLimited);
-        const bestPick = eligibleAlive.length ? eligibleAlive[eligibleAlive.length - 1] : othersAlive[othersAlive.length - 1];
+        const nomPick = pickNomination(eligibleAlive.length ? eligibleAlive : othersAlive, d.fac);
+        const bestPick = nomPick.best;
         const worstPick = othersAlive[0];
 
         bodyHtml += `
           <div class="stat-bar">
             <span class="pill lib">Lib ${d.lib}/5</span>
             <span class="pill fac">Fac ${d.fac}/6</span>
-            <span class="pill">Deck ${d.draw} (~${d.drawLibs}L/${d.drawFasc}F)</span>
+            <span class="pill">${d.drawLibs == null ? `Deck ${d.draw}` : `Deck ${d.draw} (~${d.drawLibs}L/${d.drawFasc}F)`}</span>
             <span class="pill">Tracker ${d.tracker}/3</span>
             ${minLies > 0 ? `<span class="pill warn">≥${minLies} Lie${minLies > 1 ? "s" : ""}</span>` : ""}
           </div>
@@ -960,8 +1044,8 @@
             store.events.length > 0 && bestPick && worstPick
               ? `<div class="decision-grid">
                   <div class="decision-box low">
-                    <div class="decision-lbl">Lowest Odds</div>
-                    <div class="decision-val" style="color:#7dd3fc;">${escapeHtml(bestPick.name)} · ${fmtPct(bestPick.pFascist)}</div>
+                    <div class="decision-lbl">${nomPick.zone ? "Safest Chancellor" : "Lowest Odds"}</div>
+                    <div class="decision-val" style="color:#7dd3fc;">${escapeHtml(bestPick.name)} · ${fmtPct(nomPick.score)}</div>
                   </div>
                   <div class="decision-box high">
                     <div class="decision-lbl">Most Suspect</div>
@@ -1186,11 +1270,7 @@
     const resetBtn = shadowRoot.getElementById("reset-game");
     if (resetBtn) {
       resetBtn.onclick = () => {
-        if (store.lobby) localStorage.removeItem(STORAGE_PREFIX + store.lobby);
-        const keep = { lobby: store.lobby, myName: store.myName, myRole: store.myRole, wsConnected: store.wsConnected };
-        store = Object.assign(emptyStore(), keep);
-        prevRaw = null;
-        lastLoggedSignature = "";
+        resetTrackedGame();
         showToast("Tracked game reset!");
       };
     }
@@ -1200,7 +1280,9 @@
     getStore: () => store,
     getAnalysis: computeAnalysis,
     getSnapshot: () => buildTextSnapshot(computeAnalysis()),
+    pickNomination,
     _handlePacket: handlePacket,
+    _resetForTests: resetTrackedGame,
   };
 
   if (document.readyState === "loading") {

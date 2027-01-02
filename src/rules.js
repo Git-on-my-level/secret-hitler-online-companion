@@ -12,23 +12,56 @@
 const SHRules = (() => {
   const M = typeof SHMath !== "undefined" ? SHMath : require("./math.js");
 
+  function countLibs(arr) {
+    if (!Array.isArray(arr)) return null;
+    return arr.filter((c) => c === "L" || String(c).toUpperCase() === "LIBERAL").length;
+  }
+
   function buildPeekEnrichedRounds(rounds, govList) {
     const peekByNextGov = Object.create(null);
     const phantomsByRound = Object.create(null);
 
     rounds.forEach((r) => {
+      const marks = r.chaosMarks || [];
       for (let k = 0; k < r.govs.length; k++) {
         const g = govList[r.govs[k]];
         if (!(g.power && g.power.type === "peek" && Array.isArray(g.power.order))) continue;
-        const peekLibs = g.power.order.filter((c) => c === "L").length;
+        const peekLibs = countLibs(g.power.order);
+        const trusted = !!g.power.autoFilled;
+        if (marks.some((m) => m.afterGovs === k + 1)) continue;
+
         if (k + 1 < r.govs.length) {
-          peekByNextGov[r.govs[k + 1]] = { peekerIdx: g.presidentIdx, peekLibs };
+          peekByNextGov[r.govs[k + 1]] = { peekerIdx: g.presidentIdx, peekLibs, trusted };
+        } else if (rounds[r.index + 1]) {
+          const nextR = rounds[r.index + 1];
+          const nextMarks = nextR.chaosMarks || [];
+          if (nextMarks.some((m) => m.afterGovs === 0)) continue;
+          if (nextR.govs.length > 0) {
+            peekByNextGov[nextR.govs[0]] = { peekerIdx: g.presidentIdx, peekLibs, trusted };
+          } else {
+            if (!phantomsByRound[nextR.index]) phantomsByRound[nextR.index] = [];
+            phantomsByRound[nextR.index].push({
+              presIdx: g.presidentIdx,
+              chanIdx: g.presidentIdx,
+              claim: trusted ? null : peekLibs,
+              actualLibs: trusted ? peekLibs : null,
+              passLibs: null,
+              enacted: null,
+              vetoed: true,
+              conflict: false,
+              facBefore: g.facBefore,
+              libBefore: g.libBefore,
+              phantom: true,
+            });
+          }
         } else {
           if (!phantomsByRound[r.index]) phantomsByRound[r.index] = [];
           phantomsByRound[r.index].push({
             presIdx: g.presidentIdx,
             chanIdx: g.presidentIdx,
-            claim: peekLibs,
+            claim: trusted ? null : peekLibs,
+            actualLibs: trusted ? peekLibs : null,
+            passLibs: null,
             enacted: null,
             vetoed: true,
             conflict: false,
@@ -52,6 +85,8 @@ const SHRules = (() => {
             presIdx: g.presidentIdx,
             chanIdx: g.chancellorIdx,
             claim: g.libs,
+            actualLibs: g.actualLibs,
+            passLibs: g.passLibs,
             enacted: g.enacted,
             vetoed: g.vetoed,
             conflict: g.conflict,
@@ -88,6 +123,7 @@ const SHRules = (() => {
       govs: [],
       chaosLib: 0,
       chaosFac: 0,
+      chaosMarks: [],
     });
 
     const rounds = [makeRound(0, 17, 6)];
@@ -134,6 +170,7 @@ const SHRules = (() => {
     const nameToIdx = Object.create(null);
     (state.players || []).forEach((p, idx) => {
       nameToIdx[typeof p === "string" ? p : p.name] = idx;
+      if (p && typeof p === "object" && p.dead) deadSet.add(idx);
     });
 
     const extractBallots = (votesMap) => {
@@ -171,6 +208,10 @@ const SHRules = (() => {
       }
 
       if (ev.type === "chaos") {
+        rounds[roundIdx].chaosMarks.push({
+          afterGovs: rounds[roundIdx].govs.length,
+          liberal: ev.enacted === "L",
+        });
         draw -= 1;
         if (ev.enacted === "L") {
           lib++;
@@ -213,11 +254,18 @@ const SHRules = (() => {
         }
       }
 
+      const hasClaim =
+        ev.claimEntered !== false &&
+        Number.isInteger(ev.claimLibs) &&
+        ev.claimLibs >= 0 &&
+        ev.claimLibs <= 3;
       const info = {
         type: "gov",
         n: evIdx,
         round: roundIdx,
-        libs: ev.claimLibs,
+        libs: hasClaim ? ev.claimLibs : null,
+        actualLibs: Array.isArray(ev.actualDraw) && ev.actualDraw.length === 3 ? countLibs(ev.actualDraw) : null,
+        passLibs: Array.isArray(ev.actualPass) && ev.actualPass.length === 2 ? countLibs(ev.actualPass) : null,
         conflict: !!ev.conflict,
         enacted,
         vetoed,
@@ -258,28 +306,35 @@ const SHRules = (() => {
     rounds.forEach((r) => {
       const gCount = r.govs.length;
       const claims = r.govs.map((idx) => gi[idx].libs);
-      const claimSum = claims.reduce((a, b) => a + b, 0);
+      const unknownCount = claims.filter((c) => c == null).length;
+      const hasUnknownClaim = unknownCount > 0;
+      const claimSum = claims.reduce((a, b) => a + (b == null ? 0 : b), 0);
       const chaosTotal = r.chaosLib + r.chaosFac;
       const leftover = Math.max(0, r.startN - 3 * gCount - chaosTotal);
       r.leftover = leftover;
       r.claimSum = claimSum;
+      r.hasUnknownClaim = hasUnknownClaim;
 
       const seenLibs = claimSum + r.chaosLib;
+      const unseen = leftover + 3 * unknownCount;
       const physLo = gCount ? Math.max(seenLibs - r.startL, -r.startL) : 0;
-      const physHi = gCount ? Math.min(seenLibs - r.startL + leftover, r.startN - r.startL) : 0;
+      const physHi = gCount ? Math.min(seenLibs - r.startL + unseen, r.startN - r.startL) : 0;
       const rawMod = roundMods[r.index] || 0;
       r.mod = M.clamp(rawMod, physLo, physHi);
       r.effL = M.clamp(r.startL + r.mod, 0, r.startN);
 
       r.govs.forEach((giIdx, localIdx) => {
-        gi[giIdx].prob = M.retrospectiveDrawProb(
-          r.startN,
-          r.effL,
-          claims,
-          localIdx,
-          chaosTotal,
-          r.chaosLib
-        );
+        gi[giIdx].prob =
+          gi[giIdx].libs == null
+            ? null
+            : M.retrospectiveDrawProb(
+                r.startN,
+                r.effL,
+                claims,
+                localIdx,
+                chaosTotal,
+                r.chaosLib
+              );
       });
 
       if (gCount > 0) {
@@ -313,13 +368,21 @@ const SHRules = (() => {
     const kills = [];
     const specials = [];
 
-    if (hitlerElected && hitlerElected.chancellorIdx != null) {
+    if (
+      hitlerElected &&
+      Number.isInteger(hitlerElected.chancellorIdx) &&
+      hitlerElected.chancellorIdx >= 0 &&
+      hitlerElected.chancellorIdx < n
+    ) {
       forcedFascist.push(hitlerElected.chancellorIdx);
       forcedHitler = hitlerElected.chancellorIdx;
+      notHitler.delete(hitlerElected.chancellorIdx);
     }
 
     gi.forEach((g) => {
-      if (g.facBefore >= 3 && g.chancellorIdx != null) notHitler.add(g.chancellorIdx);
+      if (g.facBefore >= 3 && Number.isInteger(g.chancellorIdx) && g.chancellorIdx >= 0 && g.chancellorIdx < n) {
+        notHitler.add(g.chancellorIdx);
+      }
       const p = g.power;
       if (!p) return;
       if (p.type === "invest" && p.targetIdx != null && p.party) {
@@ -328,6 +391,7 @@ const SHRules = (() => {
         if (p.wasHitler) {
           forcedFascist.push(p.killedIdx);
           forcedHitler = p.killedIdx;
+          notHitler.delete(p.killedIdx);
         } else {
           kills.push({ killerIdx: g.presidentIdx, victimIdx: p.killedIdx });
           notHitler.add(p.killedIdx);
@@ -336,6 +400,10 @@ const SHRules = (() => {
         specials.push({ chooserIdx: g.presidentIdx, chosenIdx: p.chosenIdx });
       }
     });
+
+    for (const dIdx of deadSet) {
+      if (dIdx !== forcedHitler) notHitler.add(dIdx);
+    }
 
     const roleResult =
       n >= 5
@@ -359,8 +427,8 @@ const SHRules = (() => {
         : null;
 
     const cur = rounds[roundIdx];
-    const drawLibs = M.clamp(cur.effL - cur.claimSum - cur.chaosLib, 0, draw);
-    const drawFasc = draw - drawLibs;
+    const drawLibs = cur.hasUnknownClaim ? null : M.clamp(cur.effL - cur.claimSum - cur.chaosLib, 0, draw);
+    const drawFasc = drawLibs == null ? null : draw - drawLibs;
 
     return {
       fac,

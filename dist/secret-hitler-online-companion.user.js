@@ -78,17 +78,21 @@ const SHMath = (() => {
   function retrospectiveDrawProb(startN, startL, claims, idx, chaosCount = 0, chaosLibs = 0) {
     const g = claims.length;
     const leftover = startN - 3 * g - chaosCount;
-    if (leftover < 0) return NaN;
+    if (leftover < 0 || claims[idx] == null) return NaN;
 
     let otherLibs = 0;
+    let unknownOthers = 0;
     for (let j = 0; j < g; j++) {
-      if (j !== idx) otherLibs += claims[j];
+      if (j === idx) continue;
+      if (claims[j] == null) unknownOthers++;
+      else otherLibs += claims[j];
     }
+    const unseen = leftover + 3 * unknownOthers;
     const target = startL - otherLibs - chaosLibs;
-    const num = binom(3, claims[idx]) * binom(leftover, target - claims[idx]);
+    const num = binom(3, claims[idx]) * binom(unseen, target - claims[idx]);
     let den = 0;
     for (let h = 0; h <= 3; h++) {
-      den += binom(3, h) * binom(leftover, target - h);
+      den += binom(3, h) * binom(unseen, target - h);
     }
     return den === 0 ? NaN : num / den;
   }
@@ -229,6 +233,7 @@ const SHMath = (() => {
 
   function computeMinLies(govs, targetLibs, leftover, pin) {
     const costFn = (j, h) => {
+      if (govs[j].claim == null) return 0;
       const matches = h === govs[j].claim;
       if (pin && pin.idx === j) {
         if (pin.mustMatch && !matches) return Infinity;
@@ -247,6 +252,7 @@ const SHMath = (() => {
   }
 
   function reportProb(claimed, actual, lieRate, priorDist, prm) {
+    if (claimed == null) return 1;
     if (claimed === actual) return 1 - lieRate;
     let total = 0;
     const weights = [0, 0, 0, 0];
@@ -316,6 +322,18 @@ const SHMath = (() => {
       }
       if (norm > 0) {
         for (let h = 0; h < 4; h++) post[h] /= norm;
+      }
+
+      if (g.claim == null) {
+        return {
+          claim: null,
+          provenFalse: null,
+          provenTrue: null,
+          extraLiesIfHonest: null,
+          impossibleStory: false,
+          handPosterior: norm > 0 ? post : null,
+          pTrue: null,
+        };
       }
 
       const costIfTrue = feasible ? computeMinLies(govs, targetLibs, leftover, { idx: j, mustMatch: true }) : Infinity;
@@ -411,12 +429,28 @@ const SHMath = (() => {
   }
 
   function govCardLikelihood(gov, h, bhvP, bhvC, priorDist, prm, rel) {
-    const rep = reportProb(gov.claim, h, bhvP.lie, priorDist, prm);
-    if (gov.vetoed || gov.enacted == null) return rep;
+    if (gov.actualLibs != null && h !== gov.actualLibs) return 0;
+
+    let rep = 1;
+    if (gov.claim != null) {
+      if (gov.actualLibs != null) {
+        rep = gov.claim === gov.actualLibs ? 1 - bhvP.lie : bhvP.lie;
+      } else {
+        rep = reportProb(gov.claim, h, bhvP.lie, priorDist, prm);
+      }
+    }
 
     const passes = h === 0 ? [0] : h === 3 ? [2] : [h, h - 1];
+    if (gov.vetoed || gov.enacted == null) {
+      if (gov.passLibs == null) return rep;
+      if (!passes.includes(gov.passLibs)) return 0;
+      const pPass = h === 0 || h === 3 ? 1 : gov.passLibs === h - 1 ? bhvP.bury : 1 - bhvP.bury;
+      return rep * pPass;
+    }
+
     let chain = 0;
     for (const p of passes) {
+      if (gov.passLibs != null && p !== gov.passLibs) continue;
       const pPass = h === 0 || h === 3 ? 1 : p === h - 1 ? bhvP.bury : 1 - bhvP.bury;
       if (pPass <= 0) continue;
 
@@ -438,6 +472,21 @@ const SHMath = (() => {
       chain += pPass * pEnact * pConflict;
     }
     return rep * chain;
+  }
+
+  function uniformOverAssignments(n, assignments) {
+    const pFascist = new Array(n).fill(0);
+    const pHitler = new Array(n).fill(0);
+    const count = assignments.length;
+    if (!count) {
+      return { pFascist, pHitler, assignments: 0 };
+    }
+    const w = 1 / count;
+    for (const a of assignments) {
+      for (const seat of a.facSet) pFascist[seat] += w;
+      pHitler[a.hitler] += w;
+    }
+    return { pFascist, pHitler, assignments: count };
   }
 
   function roundLikelihoodMass(govs, targetLibs, leftover, weightFn) {
@@ -475,11 +524,7 @@ const SHMath = (() => {
 
     const allAssignments = enumerateAssignments(n, f, game);
     if (!allAssignments.length) {
-      return {
-        pFascist: new Array(n).fill(f / n),
-        pHitler: new Array(n).fill(1 / n),
-        assignments: 0,
-      };
+      return uniformOverAssignments(n, allAssignments);
     }
 
     const roleOf = (a, idx) => (idx === a.hitler ? "H" : a.facSet.has(idx) ? "F" : "L");
@@ -507,8 +552,12 @@ const SHMath = (() => {
           };
           let w = binom(3, h) * govCardLikelihood(g, h, getBhv(g.presIdx, g), getBhv(g.chanIdx, g), r.priorDist, prm, rel);
           if (g.peek) {
-            const pkBhv = getBhv(g.peek.peekerIdx, g);
-            w *= reportProb(g.peek.peekLibs, h, pkBhv.lie, r.priorDist, prm);
+            if (g.peek.trusted) {
+              w *= h === g.peek.peekLibs ? 1 : 0;
+            } else {
+              const pkBhv = getBhv(g.peek.peekerIdx, g);
+              w *= reportProb(g.peek.peekLibs, h, pkBhv.lie, r.priorDist, prm);
+            }
           }
           return w;
         };
@@ -585,11 +634,7 @@ const SHMath = (() => {
 
     const maxLog = Math.max(...logScores);
     if (!isFinite(maxLog)) {
-      return {
-        pFascist: new Array(n).fill(f / n),
-        pHitler: new Array(n).fill(1 / n),
-        assignments: allAssignments.length,
-      };
+      return uniformOverAssignments(n, allAssignments);
     }
 
     let sumW = 0;
@@ -639,23 +684,56 @@ const SHMath = (() => {
 const SHRules = (() => {
   const M = SHMath;
 
+  function countLibs(arr) {
+    if (!Array.isArray(arr)) return null;
+    return arr.filter((c) => c === "L" || String(c).toUpperCase() === "LIBERAL").length;
+  }
+
   function buildPeekEnrichedRounds(rounds, govList) {
     const peekByNextGov = Object.create(null);
     const phantomsByRound = Object.create(null);
 
     rounds.forEach((r) => {
+      const marks = r.chaosMarks || [];
       for (let k = 0; k < r.govs.length; k++) {
         const g = govList[r.govs[k]];
         if (!(g.power && g.power.type === "peek" && Array.isArray(g.power.order))) continue;
-        const peekLibs = g.power.order.filter((c) => c === "L").length;
+        const peekLibs = countLibs(g.power.order);
+        const trusted = !!g.power.autoFilled;
+        if (marks.some((m) => m.afterGovs === k + 1)) continue;
+
         if (k + 1 < r.govs.length) {
-          peekByNextGov[r.govs[k + 1]] = { peekerIdx: g.presidentIdx, peekLibs };
+          peekByNextGov[r.govs[k + 1]] = { peekerIdx: g.presidentIdx, peekLibs, trusted };
+        } else if (rounds[r.index + 1]) {
+          const nextR = rounds[r.index + 1];
+          const nextMarks = nextR.chaosMarks || [];
+          if (nextMarks.some((m) => m.afterGovs === 0)) continue;
+          if (nextR.govs.length > 0) {
+            peekByNextGov[nextR.govs[0]] = { peekerIdx: g.presidentIdx, peekLibs, trusted };
+          } else {
+            if (!phantomsByRound[nextR.index]) phantomsByRound[nextR.index] = [];
+            phantomsByRound[nextR.index].push({
+              presIdx: g.presidentIdx,
+              chanIdx: g.presidentIdx,
+              claim: trusted ? null : peekLibs,
+              actualLibs: trusted ? peekLibs : null,
+              passLibs: null,
+              enacted: null,
+              vetoed: true,
+              conflict: false,
+              facBefore: g.facBefore,
+              libBefore: g.libBefore,
+              phantom: true,
+            });
+          }
         } else {
           if (!phantomsByRound[r.index]) phantomsByRound[r.index] = [];
           phantomsByRound[r.index].push({
             presIdx: g.presidentIdx,
             chanIdx: g.presidentIdx,
-            claim: peekLibs,
+            claim: trusted ? null : peekLibs,
+            actualLibs: trusted ? peekLibs : null,
+            passLibs: null,
             enacted: null,
             vetoed: true,
             conflict: false,
@@ -679,6 +757,8 @@ const SHRules = (() => {
             presIdx: g.presidentIdx,
             chanIdx: g.chancellorIdx,
             claim: g.libs,
+            actualLibs: g.actualLibs,
+            passLibs: g.passLibs,
             enacted: g.enacted,
             vetoed: g.vetoed,
             conflict: g.conflict,
@@ -715,6 +795,7 @@ const SHRules = (() => {
       govs: [],
       chaosLib: 0,
       chaosFac: 0,
+      chaosMarks: [],
     });
 
     const rounds = [makeRound(0, 17, 6)];
@@ -761,6 +842,7 @@ const SHRules = (() => {
     const nameToIdx = Object.create(null);
     (state.players || []).forEach((p, idx) => {
       nameToIdx[typeof p === "string" ? p : p.name] = idx;
+      if (p && typeof p === "object" && p.dead) deadSet.add(idx);
     });
 
     const extractBallots = (votesMap) => {
@@ -798,6 +880,10 @@ const SHRules = (() => {
       }
 
       if (ev.type === "chaos") {
+        rounds[roundIdx].chaosMarks.push({
+          afterGovs: rounds[roundIdx].govs.length,
+          liberal: ev.enacted === "L",
+        });
         draw -= 1;
         if (ev.enacted === "L") {
           lib++;
@@ -840,11 +926,18 @@ const SHRules = (() => {
         }
       }
 
+      const hasClaim =
+        ev.claimEntered !== false &&
+        Number.isInteger(ev.claimLibs) &&
+        ev.claimLibs >= 0 &&
+        ev.claimLibs <= 3;
       const info = {
         type: "gov",
         n: evIdx,
         round: roundIdx,
-        libs: ev.claimLibs,
+        libs: hasClaim ? ev.claimLibs : null,
+        actualLibs: Array.isArray(ev.actualDraw) && ev.actualDraw.length === 3 ? countLibs(ev.actualDraw) : null,
+        passLibs: Array.isArray(ev.actualPass) && ev.actualPass.length === 2 ? countLibs(ev.actualPass) : null,
         conflict: !!ev.conflict,
         enacted,
         vetoed,
@@ -885,28 +978,35 @@ const SHRules = (() => {
     rounds.forEach((r) => {
       const gCount = r.govs.length;
       const claims = r.govs.map((idx) => gi[idx].libs);
-      const claimSum = claims.reduce((a, b) => a + b, 0);
+      const unknownCount = claims.filter((c) => c == null).length;
+      const hasUnknownClaim = unknownCount > 0;
+      const claimSum = claims.reduce((a, b) => a + (b == null ? 0 : b), 0);
       const chaosTotal = r.chaosLib + r.chaosFac;
       const leftover = Math.max(0, r.startN - 3 * gCount - chaosTotal);
       r.leftover = leftover;
       r.claimSum = claimSum;
+      r.hasUnknownClaim = hasUnknownClaim;
 
       const seenLibs = claimSum + r.chaosLib;
+      const unseen = leftover + 3 * unknownCount;
       const physLo = gCount ? Math.max(seenLibs - r.startL, -r.startL) : 0;
-      const physHi = gCount ? Math.min(seenLibs - r.startL + leftover, r.startN - r.startL) : 0;
+      const physHi = gCount ? Math.min(seenLibs - r.startL + unseen, r.startN - r.startL) : 0;
       const rawMod = roundMods[r.index] || 0;
       r.mod = M.clamp(rawMod, physLo, physHi);
       r.effL = M.clamp(r.startL + r.mod, 0, r.startN);
 
       r.govs.forEach((giIdx, localIdx) => {
-        gi[giIdx].prob = M.retrospectiveDrawProb(
-          r.startN,
-          r.effL,
-          claims,
-          localIdx,
-          chaosTotal,
-          r.chaosLib
-        );
+        gi[giIdx].prob =
+          gi[giIdx].libs == null
+            ? null
+            : M.retrospectiveDrawProb(
+                r.startN,
+                r.effL,
+                claims,
+                localIdx,
+                chaosTotal,
+                r.chaosLib
+              );
       });
 
       if (gCount > 0) {
@@ -940,13 +1040,21 @@ const SHRules = (() => {
     const kills = [];
     const specials = [];
 
-    if (hitlerElected && hitlerElected.chancellorIdx != null) {
+    if (
+      hitlerElected &&
+      Number.isInteger(hitlerElected.chancellorIdx) &&
+      hitlerElected.chancellorIdx >= 0 &&
+      hitlerElected.chancellorIdx < n
+    ) {
       forcedFascist.push(hitlerElected.chancellorIdx);
       forcedHitler = hitlerElected.chancellorIdx;
+      notHitler.delete(hitlerElected.chancellorIdx);
     }
 
     gi.forEach((g) => {
-      if (g.facBefore >= 3 && g.chancellorIdx != null) notHitler.add(g.chancellorIdx);
+      if (g.facBefore >= 3 && Number.isInteger(g.chancellorIdx) && g.chancellorIdx >= 0 && g.chancellorIdx < n) {
+        notHitler.add(g.chancellorIdx);
+      }
       const p = g.power;
       if (!p) return;
       if (p.type === "invest" && p.targetIdx != null && p.party) {
@@ -955,6 +1063,7 @@ const SHRules = (() => {
         if (p.wasHitler) {
           forcedFascist.push(p.killedIdx);
           forcedHitler = p.killedIdx;
+          notHitler.delete(p.killedIdx);
         } else {
           kills.push({ killerIdx: g.presidentIdx, victimIdx: p.killedIdx });
           notHitler.add(p.killedIdx);
@@ -963,6 +1072,10 @@ const SHRules = (() => {
         specials.push({ chooserIdx: g.presidentIdx, chosenIdx: p.chosenIdx });
       }
     });
+
+    for (const dIdx of deadSet) {
+      if (dIdx !== forcedHitler) notHitler.add(dIdx);
+    }
 
     const roleResult =
       n >= 5
@@ -986,8 +1099,8 @@ const SHRules = (() => {
         : null;
 
     const cur = rounds[roundIdx];
-    const drawLibs = M.clamp(cur.effL - cur.claimSum - cur.chaosLib, 0, draw);
-    const drawFasc = draw - drawLibs;
+    const drawLibs = cur.hasUnknownClaim ? null : M.clamp(cur.effL - cur.claimSum - cur.chaosLib, 0, draw);
+    const drawFasc = drawLibs == null ? null : draw - drawLibs;
 
     return {
       fac,
@@ -1291,30 +1404,32 @@ const SHRules = (() => {
     ) {
       const presName = prevRaw.president || msg.president;
       const chanName = prevRaw.chancellor || msg.chancellor;
-      const sig = `fail:${curPolicies}:${newTracker}:${oldTracker}:${presName}:${chanName}:${newState}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        const pIdx = Math.max(0, playerIdx(presName));
-        store.events.push({
-          type: "fail",
-          presidentIdx: pIdx,
-          chancellorIdx: playerIdx(chanName),
-          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-        });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: presName,
-            chan: chanName,
-            passed: false,
-            votes: Object.assign({}, lastSeenVotes),
+      const pIdx = playerIdx(presName);
+      if (pIdx >= 0) {
+        const sig = `fail:${curPolicies}:${newTracker}:${oldTracker}:${presName}:${chanName}:${newState}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          store.events.push({
+            type: "fail",
+            presidentIdx: pIdx,
+            chancellorIdx: playerIdx(chanName),
+            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
           });
+          if (lastSeenVotes) {
+            store.voteLog.push({
+              turn: store.voteLog.length + 1,
+              pres: presName,
+              chan: chanName,
+              passed: false,
+              votes: Object.assign({}, lastSeenVotes),
+            });
+          }
+          if (trackerHitThree && policyAdded && enactedPol) {
+            store.events.push({ type: "chaos", enacted: enactedPol });
+          }
+          lastSeenVotes = null;
+          saveStore();
         }
-        if (trackerHitThree && policyAdded && enactedPol) {
-          store.events.push({ type: "chaos", enacted: enactedPol });
-        }
-        lastSeenVotes = null;
-        saveStore();
       }
     }
     // 2. Successful Veto
@@ -1327,19 +1442,20 @@ const SHRules = (() => {
     ) {
       const presName = prevRaw.president || msg.president;
       const chanName = prevRaw.chancellor || msg.chancellor;
-      const sig = `veto:${curPolicies}:${newTracker}:${presName}:${chanName}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        const pIdx = Math.max(0, playerIdx(presName));
-        const cIdx = Math.max(0, playerIdx(chanName));
-        const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+      const pIdx = playerIdx(presName);
+      const cIdx = playerIdx(chanName);
+      if (pIdx >= 0 && cIdx >= 0) {
+        const sig = `veto:${curPolicies}:${newTracker}:${presName}:${chanName}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
           store.events.push({
             type: "gov",
             presidentIdx: pIdx,
             chancellorIdx: cIdx,
             enacted: null,
             vetoed: true,
-            claimLibs: myDrawLibs != null ? myDrawLibs : 0,
+            claimLibs: myDrawLibs != null ? myDrawLibs : null,
             claimEntered: myDrawLibs != null,
             claimDismissed: myDrawLibs != null,
             conflict: false,
@@ -1347,57 +1463,6 @@ const SHRules = (() => {
             actualDraw: store.pendingActualDraw,
             actualPass: store.pendingActualPass,
             votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-          });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: presName,
-            chan: chanName,
-            passed: true,
-            enacted: "VETO",
-            votes: Object.assign({}, lastSeenVotes),
-          });
-        }
-        if (trackerHitThree && policyAdded && enactedPol) {
-          store.events.push({ type: "chaos", enacted: enactedPol });
-        }
-        store.pendingActualDraw = null;
-        store.pendingActualPass = null;
-        lastSeenVotes = null;
-        saveStore();
-      }
-    }
-    // 3. Legislative Government Enacted a Policy
-    else if (prevRaw && policyAdded && enactedPol) {
-      const fromLeg =
-        oldState === "LEGISLATIVE_CHANCELLOR" ||
-        oldState === "LEGISLATIVE_PRESIDENT" ||
-        oldState === "LEGISLATIVE_PRESIDENT_VETO";
-      if (fromLeg) {
-        const presName = prevRaw.president || msg.lastPresident || msg.president;
-        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
-        const sig = `gov:${newLib}:${newFac}:${presName}:${chanName}`;
-        if (sig !== lastLoggedSignature) {
-          lastLoggedSignature = sig;
-          const pIdx = Math.max(0, playerIdx(presName));
-          const cIdx = Math.max(0, playerIdx(chanName));
-          const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
-          const defaultClaim = myDrawLibs != null ? myDrawLibs : enactedPol === "L" ? 1 : 0;
-          store.events.push({
-            type: "gov",
-            presidentIdx: pIdx,
-            chancellorIdx: cIdx,
-            enacted: enactedPol,
-            vetoed: false,
-            claimLibs: defaultClaim,
-            claimEntered: myDrawLibs != null,
-            claimDismissed: myDrawLibs != null,
-            conflict: false,
-            chanClaim: null,
-            actualDraw: store.pendingActualDraw,
-            actualPass: store.pendingActualPass,
-            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-            power: null,
           });
           if (lastSeenVotes) {
             store.voteLog.push({
@@ -1405,7 +1470,7 @@ const SHRules = (() => {
               pres: presName,
               chan: chanName,
               passed: true,
-              enacted: enactedPol,
+              enacted: "VETO",
               votes: Object.assign({}, lastSeenVotes),
             });
           }
@@ -1413,6 +1478,103 @@ const SHRules = (() => {
           store.pendingActualPass = null;
           lastSeenVotes = null;
           saveStore();
+        }
+      }
+    }
+    // 3. Legislative Government Enacted a Policy (or Veto that triggered Chaos top-deck)
+    else if (prevRaw && policyAdded && enactedPol) {
+      const vetoChaos =
+        msg.vetoOccurred &&
+        !prevRaw.vetoOccurred &&
+        trackerHitThree &&
+        (oldState === "LEGISLATIVE_PRESIDENT_VETO" || oldState === "LEGISLATIVE_CHANCELLOR");
+      const fromLeg =
+        oldState === "LEGISLATIVE_CHANCELLOR" ||
+        oldState === "LEGISLATIVE_PRESIDENT" ||
+        oldState === "LEGISLATIVE_PRESIDENT_VETO";
+      if (vetoChaos) {
+        const presName = prevRaw.president || msg.lastPresident || msg.president;
+        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
+        const pIdx = playerIdx(presName);
+        const cIdx = playerIdx(chanName);
+        if (pIdx >= 0 && cIdx >= 0) {
+          const sig = `veto-chaos:${newLib}:${newFac}:${presName}:${chanName}`;
+          if (sig !== lastLoggedSignature) {
+            lastLoggedSignature = sig;
+            const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+            store.events.push({
+              type: "gov",
+              presidentIdx: pIdx,
+              chancellorIdx: cIdx,
+              enacted: null,
+              vetoed: true,
+              claimLibs: myDrawLibs != null ? myDrawLibs : null,
+              claimEntered: myDrawLibs != null,
+              claimDismissed: myDrawLibs != null,
+              conflict: false,
+              chanClaim: null,
+              actualDraw: store.pendingActualDraw,
+              actualPass: store.pendingActualPass,
+              votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+            });
+            if (lastSeenVotes) {
+              store.voteLog.push({
+                turn: store.voteLog.length + 1,
+                pres: presName,
+                chan: chanName,
+                passed: true,
+                enacted: "VETO",
+                votes: Object.assign({}, lastSeenVotes),
+              });
+            }
+            store.events.push({ type: "chaos", enacted: enactedPol });
+            store.pendingActualDraw = null;
+            store.pendingActualPass = null;
+            lastSeenVotes = null;
+            saveStore();
+          }
+        }
+      } else if (fromLeg) {
+        const presName = prevRaw.president || msg.lastPresident || msg.president;
+        const chanName = prevRaw.chancellor || msg.lastChancellor || msg.chancellor;
+        const pIdx = playerIdx(presName);
+        const cIdx = playerIdx(chanName);
+        if (pIdx >= 0 && cIdx >= 0) {
+          const sig = `gov:${newLib}:${newFac}:${presName}:${chanName}`;
+          if (sig !== lastLoggedSignature) {
+            lastLoggedSignature = sig;
+            const myDrawLibs = store.pendingActualDraw ? countLibs(store.pendingActualDraw) : null;
+            store.events.push({
+              type: "gov",
+              presidentIdx: pIdx,
+              chancellorIdx: cIdx,
+              enacted: enactedPol,
+              vetoed: false,
+              claimLibs: myDrawLibs != null ? myDrawLibs : null,
+              claimEntered: myDrawLibs != null,
+              claimDismissed: myDrawLibs != null,
+              conflict: false,
+              chanClaim: null,
+              actualDraw: store.pendingActualDraw,
+              actualPass: store.pendingActualPass,
+              votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
+              power: null,
+            });
+            if (lastSeenVotes) {
+              store.voteLog.push({
+                turn: store.voteLog.length + 1,
+                pres: presName,
+                chan: chanName,
+                passed: true,
+                enacted: enactedPol,
+                votes: Object.assign({}, lastSeenVotes),
+              });
+            }
+            store.pendingActualDraw = null;
+            store.pendingActualPass = null;
+            lastSeenVotes = null;
+            saveStore();
+          }
         }
       } else if (trackerHitThree) {
         const sig = `chaos:${newLib}:${newFac}`;
@@ -1431,29 +1593,31 @@ const SHRules = (() => {
 
     // 5. Hitler elected Chancellor victory
     if (newState === "FASCIST_VICTORY_ELECTION" && oldState !== "FASCIST_VICTORY_ELECTION") {
-      const pIdx = Math.max(0, playerIdx(msg.president));
-      const cIdx = Math.max(0, playerIdx(msg.chancellor));
-      const sig = `hitler:${pIdx}:${cIdx}`;
-      if (sig !== lastLoggedSignature) {
-        lastLoggedSignature = sig;
-        store.events.push({
-          type: "hitler",
-          presidentIdx: pIdx,
-          chancellorIdx: cIdx,
-          votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
-        });
-        if (lastSeenVotes) {
-          store.voteLog.push({
-            turn: store.voteLog.length + 1,
-            pres: msg.president,
-            chan: msg.chancellor,
-            passed: true,
-            enacted: "HITLER",
-            votes: Object.assign({}, lastSeenVotes),
+      const pIdx = playerIdx(msg.president);
+      const cIdx = playerIdx(msg.chancellor);
+      if (pIdx >= 0 && cIdx >= 0) {
+        const sig = `hitler:${pIdx}:${cIdx}`;
+        if (sig !== lastLoggedSignature) {
+          lastLoggedSignature = sig;
+          store.events.push({
+            type: "hitler",
+            presidentIdx: pIdx,
+            chancellorIdx: cIdx,
+            votes: lastSeenVotes ? Object.assign({}, lastSeenVotes) : null,
           });
-          lastSeenVotes = null;
+          if (lastSeenVotes) {
+            store.voteLog.push({
+              turn: store.voteLog.length + 1,
+              pres: msg.president,
+              chan: msg.chancellor,
+              passed: true,
+              enacted: "HITLER",
+              votes: Object.assign({}, lastSeenVotes),
+            });
+            lastSeenVotes = null;
+          }
+          saveStore();
         }
-        saveStore();
       }
     }
 
@@ -1643,8 +1807,10 @@ const SHRules = (() => {
       );
     }
     if (d) {
+      const deckText =
+        d.drawLibs == null ? `Draw ${d.draw}` : `Draw ${d.draw} (est. ${d.drawLibs}L/${d.drawFasc}F)`;
       lines.push(
-        `Board: Liberal ${d.lib}/5 | Fascist ${d.fac}/6 | Election Tracker ${d.tracker}/3 | Draw ${d.draw} (est. ${d.drawLibs}L/${d.drawFasc}F) | Round ${d.round + 1}`
+        `Board: Liberal ${d.lib}/5 | Fascist ${d.fac}/6 | Election Tracker ${d.tracker}/3 | ${deckText} | Round ${d.round + 1}`
       );
     }
     if (raw) {
@@ -1866,6 +2032,36 @@ const SHRules = (() => {
     renderUI();
   }
 
+  function pickNomination(candidates, fascistPolicies) {
+    const zone = fascistPolicies >= 3;
+    const primary = (p) => (zone ? p.pHitler : p.pFascist);
+    const secondary = (p) => (zone ? p.pFascist : p.pHitler);
+    let best = candidates[0] || null;
+    for (const p of candidates) {
+      if (
+        primary(p) < primary(best) ||
+        (primary(p) === primary(best) && secondary(p) < secondary(best))
+      ) {
+        best = p;
+      }
+    }
+    return { best, zone, score: best ? primary(best) : null };
+  }
+
+  function resetTrackedGame() {
+    if (store.lobby) localStorage.removeItem(STORAGE_PREFIX + store.lobby);
+    const keep = {
+      lobby: store.lobby,
+      myName: store.myName,
+      myRole: store.myRole,
+      wsConnected: store.wsConnected,
+    };
+    store = Object.assign(emptyStore(), keep);
+    prevRaw = null;
+    lastLoggedSignature = "";
+    lastSeenVotes = null;
+  }
+
   function renderUI() {
     if (!shadowRoot) {
       if (document.body) mountUI();
@@ -1963,14 +2159,15 @@ const SHRules = (() => {
         const minLies = curRound?.honesty?.minLies ?? 0;
         const othersAlive = analysis.leaderboard.filter((p) => !p.isMe && !p.dead);
         const eligibleAlive = othersAlive.filter((p) => !p.termLimited);
-        const bestPick = eligibleAlive.length ? eligibleAlive[eligibleAlive.length - 1] : othersAlive[othersAlive.length - 1];
+        const nomPick = pickNomination(eligibleAlive.length ? eligibleAlive : othersAlive, d.fac);
+        const bestPick = nomPick.best;
         const worstPick = othersAlive[0];
 
         bodyHtml += `
           <div class="stat-bar">
             <span class="pill lib">Lib ${d.lib}/5</span>
             <span class="pill fac">Fac ${d.fac}/6</span>
-            <span class="pill">Deck ${d.draw} (~${d.drawLibs}L/${d.drawFasc}F)</span>
+            <span class="pill">${d.drawLibs == null ? `Deck ${d.draw}` : `Deck ${d.draw} (~${d.drawLibs}L/${d.drawFasc}F)`}</span>
             <span class="pill">Tracker ${d.tracker}/3</span>
             ${minLies > 0 ? `<span class="pill warn">≥${minLies} Lie${minLies > 1 ? "s" : ""}</span>` : ""}
           </div>
@@ -1978,8 +2175,8 @@ const SHRules = (() => {
             store.events.length > 0 && bestPick && worstPick
               ? `<div class="decision-grid">
                   <div class="decision-box low">
-                    <div class="decision-lbl">Lowest Odds</div>
-                    <div class="decision-val" style="color:#7dd3fc;">${escapeHtml(bestPick.name)} · ${fmtPct(bestPick.pFascist)}</div>
+                    <div class="decision-lbl">${nomPick.zone ? "Safest Chancellor" : "Lowest Odds"}</div>
+                    <div class="decision-val" style="color:#7dd3fc;">${escapeHtml(bestPick.name)} · ${fmtPct(nomPick.score)}</div>
                   </div>
                   <div class="decision-box high">
                     <div class="decision-lbl">Most Suspect</div>
@@ -2204,11 +2401,7 @@ const SHRules = (() => {
     const resetBtn = shadowRoot.getElementById("reset-game");
     if (resetBtn) {
       resetBtn.onclick = () => {
-        if (store.lobby) localStorage.removeItem(STORAGE_PREFIX + store.lobby);
-        const keep = { lobby: store.lobby, myName: store.myName, myRole: store.myRole, wsConnected: store.wsConnected };
-        store = Object.assign(emptyStore(), keep);
-        prevRaw = null;
-        lastLoggedSignature = "";
+        resetTrackedGame();
         showToast("Tracked game reset!");
       };
     }
@@ -2218,7 +2411,9 @@ const SHRules = (() => {
     getStore: () => store,
     getAnalysis: computeAnalysis,
     getSnapshot: () => buildTextSnapshot(computeAnalysis()),
+    pickNomination,
     _handlePacket: handlePacket,
+    _resetForTests: resetTrackedGame,
   };
 
   if (document.readyState === "loading") {

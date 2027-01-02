@@ -50,17 +50,21 @@ const SHMath = (() => {
   function retrospectiveDrawProb(startN, startL, claims, idx, chaosCount = 0, chaosLibs = 0) {
     const g = claims.length;
     const leftover = startN - 3 * g - chaosCount;
-    if (leftover < 0) return NaN;
+    if (leftover < 0 || claims[idx] == null) return NaN;
 
     let otherLibs = 0;
+    let unknownOthers = 0;
     for (let j = 0; j < g; j++) {
-      if (j !== idx) otherLibs += claims[j];
+      if (j === idx) continue;
+      if (claims[j] == null) unknownOthers++;
+      else otherLibs += claims[j];
     }
+    const unseen = leftover + 3 * unknownOthers;
     const target = startL - otherLibs - chaosLibs;
-    const num = binom(3, claims[idx]) * binom(leftover, target - claims[idx]);
+    const num = binom(3, claims[idx]) * binom(unseen, target - claims[idx]);
     let den = 0;
     for (let h = 0; h <= 3; h++) {
-      den += binom(3, h) * binom(leftover, target - h);
+      den += binom(3, h) * binom(unseen, target - h);
     }
     return den === 0 ? NaN : num / den;
   }
@@ -201,6 +205,7 @@ const SHMath = (() => {
 
   function computeMinLies(govs, targetLibs, leftover, pin) {
     const costFn = (j, h) => {
+      if (govs[j].claim == null) return 0;
       const matches = h === govs[j].claim;
       if (pin && pin.idx === j) {
         if (pin.mustMatch && !matches) return Infinity;
@@ -219,6 +224,7 @@ const SHMath = (() => {
   }
 
   function reportProb(claimed, actual, lieRate, priorDist, prm) {
+    if (claimed == null) return 1;
     if (claimed === actual) return 1 - lieRate;
     let total = 0;
     const weights = [0, 0, 0, 0];
@@ -288,6 +294,18 @@ const SHMath = (() => {
       }
       if (norm > 0) {
         for (let h = 0; h < 4; h++) post[h] /= norm;
+      }
+
+      if (g.claim == null) {
+        return {
+          claim: null,
+          provenFalse: null,
+          provenTrue: null,
+          extraLiesIfHonest: null,
+          impossibleStory: false,
+          handPosterior: norm > 0 ? post : null,
+          pTrue: null,
+        };
       }
 
       const costIfTrue = feasible ? computeMinLies(govs, targetLibs, leftover, { idx: j, mustMatch: true }) : Infinity;
@@ -383,12 +401,28 @@ const SHMath = (() => {
   }
 
   function govCardLikelihood(gov, h, bhvP, bhvC, priorDist, prm, rel) {
-    const rep = reportProb(gov.claim, h, bhvP.lie, priorDist, prm);
-    if (gov.vetoed || gov.enacted == null) return rep;
+    if (gov.actualLibs != null && h !== gov.actualLibs) return 0;
+
+    let rep = 1;
+    if (gov.claim != null) {
+      if (gov.actualLibs != null) {
+        rep = gov.claim === gov.actualLibs ? 1 - bhvP.lie : bhvP.lie;
+      } else {
+        rep = reportProb(gov.claim, h, bhvP.lie, priorDist, prm);
+      }
+    }
 
     const passes = h === 0 ? [0] : h === 3 ? [2] : [h, h - 1];
+    if (gov.vetoed || gov.enacted == null) {
+      if (gov.passLibs == null) return rep;
+      if (!passes.includes(gov.passLibs)) return 0;
+      const pPass = h === 0 || h === 3 ? 1 : gov.passLibs === h - 1 ? bhvP.bury : 1 - bhvP.bury;
+      return rep * pPass;
+    }
+
     let chain = 0;
     for (const p of passes) {
+      if (gov.passLibs != null && p !== gov.passLibs) continue;
       const pPass = h === 0 || h === 3 ? 1 : p === h - 1 ? bhvP.bury : 1 - bhvP.bury;
       if (pPass <= 0) continue;
 
@@ -410,6 +444,21 @@ const SHMath = (() => {
       chain += pPass * pEnact * pConflict;
     }
     return rep * chain;
+  }
+
+  function uniformOverAssignments(n, assignments) {
+    const pFascist = new Array(n).fill(0);
+    const pHitler = new Array(n).fill(0);
+    const count = assignments.length;
+    if (!count) {
+      return { pFascist, pHitler, assignments: 0 };
+    }
+    const w = 1 / count;
+    for (const a of assignments) {
+      for (const seat of a.facSet) pFascist[seat] += w;
+      pHitler[a.hitler] += w;
+    }
+    return { pFascist, pHitler, assignments: count };
   }
 
   function roundLikelihoodMass(govs, targetLibs, leftover, weightFn) {
@@ -447,11 +496,7 @@ const SHMath = (() => {
 
     const allAssignments = enumerateAssignments(n, f, game);
     if (!allAssignments.length) {
-      return {
-        pFascist: new Array(n).fill(f / n),
-        pHitler: new Array(n).fill(1 / n),
-        assignments: 0,
-      };
+      return uniformOverAssignments(n, allAssignments);
     }
 
     const roleOf = (a, idx) => (idx === a.hitler ? "H" : a.facSet.has(idx) ? "F" : "L");
@@ -479,8 +524,12 @@ const SHMath = (() => {
           };
           let w = binom(3, h) * govCardLikelihood(g, h, getBhv(g.presIdx, g), getBhv(g.chanIdx, g), r.priorDist, prm, rel);
           if (g.peek) {
-            const pkBhv = getBhv(g.peek.peekerIdx, g);
-            w *= reportProb(g.peek.peekLibs, h, pkBhv.lie, r.priorDist, prm);
+            if (g.peek.trusted) {
+              w *= h === g.peek.peekLibs ? 1 : 0;
+            } else {
+              const pkBhv = getBhv(g.peek.peekerIdx, g);
+              w *= reportProb(g.peek.peekLibs, h, pkBhv.lie, r.priorDist, prm);
+            }
           }
           return w;
         };
@@ -557,11 +606,7 @@ const SHMath = (() => {
 
     const maxLog = Math.max(...logScores);
     if (!isFinite(maxLog)) {
-      return {
-        pFascist: new Array(n).fill(f / n),
-        pHitler: new Array(n).fill(1 / n),
-        assignments: allAssignments.length,
-      };
+      return uniformOverAssignments(n, allAssignments);
     }
 
     let sumW = 0;
